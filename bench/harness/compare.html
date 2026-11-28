@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Form Fill Compare</title>
+<style>
+:root {
+  --bg: #f6f6f3; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dc; --soft: #efeee9;
+  --a: #8a5a00; --a-soft: #f6ecd8; --b: #0f6e6e; --b-soft: #dcefee;
+  --good: #1e7a3c; --good-soft: #e1f2e6; --bad: #b3261e; --bad-soft: #fbe4e2; --warn: #8a6100; --warn-soft: #fbf0d6;
+  --input: #5b6ee1; --cached: #b7c0f2; --output: #e0795b;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141413; --panel: #1d1d1b; --ink: #ecebe6; --muted: #9c9b94; --line: #33322e; --soft: #262522;
+    --a: #e0a948; --a-soft: #3a2e17; --b: #4cc3c0; --b-soft: #173332;
+    --good: #5fc77f; --good-soft: #1b3323; --bad: #f2867d; --bad-soft: #3d1d1b; --warn: #e5b94e; --warn-soft: #3a3018;
+    --input: #8796f0; --cached: #4a5390; --output: #ef9479;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #141413; --panel: #1d1d1b; --ink: #ecebe6; --muted: #9c9b94; --line: #33322e; --soft: #262522;
+  --a: #e0a948; --a-soft: #3a2e17; --b: #4cc3c0; --b-soft: #173332;
+  --good: #5fc77f; --good-soft: #1b3323; --bad: #f2867d; --bad-soft: #3d1d1b; --warn: #e5b94e; --warn-soft: #3a3018;
+  --input: #8796f0; --cached: #4a5390; --output: #ef9479;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+.num { font-variant-numeric: tabular-nums; }
+header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 16px; }
+.bar { max-width: 1280px; margin: 0 auto; display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+h1 { font-size: 16px; margin: 0 auto 0 0; align-self: center; }
+label { display: grid; gap: 2px; font-size: 12px; color: var(--muted); flex: 0 1 auto; min-width: 0; }
+select { max-width: 100%; }
+select, button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+button { cursor: pointer; }
+button:hover { background: var(--soft); }
+main { max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.side { border-top: 4px solid var(--a); }
+.side.b { border-top-color: var(--b); }
+.tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: var(--a-soft); color: var(--a); margin-right: 6px; }
+.b .tag, .tag.b { background: var(--b-soft); color: var(--b); }
+.tag.a { background: var(--a-soft); color: var(--a); }
+.arm { font-size: 15px; font-weight: 600; }
+.big { font-size: 34px; font-weight: 650; letter-spacing: -.01em; margin: 10px 0 0; }
+.sub { color: var(--muted); font-size: 12px; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 12px; margin-top: 14px; }
+.stat b { display: block; font-size: 17px; }
+.stack { display: flex; height: 14px; border-radius: 4px; overflow: hidden; background: var(--soft); margin: 14px 0 4px; }
+.stack span { display: block; height: 100%; }
+.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.deltas { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.delta { background: var(--soft); border-radius: 8px; padding: 10px 12px; }
+.delta b { display: block; font-size: 20px; }
+.good { color: var(--good); } .bad { color: var(--bad); } .muted { color: var(--muted); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
+td.r, th.r { text-align: right; }
+th.ca, td.ca { background: color-mix(in srgb, var(--a-soft) 45%, transparent); }
+th.cb, td.cb { background: color-mix(in srgb, var(--b-soft) 45%, transparent); }
+tr.pick { cursor: pointer; }
+tr.pick:hover td { background: var(--soft); }
+tr.on td { background: var(--soft); box-shadow: inset 0 0 0 0 var(--b); }
+.chip { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; font-weight: 600; white-space: nowrap; }
+.chip.correct { background: var(--good-soft); color: var(--good); }
+.chip.wrong, .chip.fabricated, .chip.unsafe, .chip.failed { background: var(--bad-soft); color: var(--bad); }
+.chip.missed, .chip.held { background: var(--warn-soft); color: var(--warn); }
+.chip.other { background: var(--soft); color: var(--muted); }
+tr.diff td { background: color-mix(in srgb, var(--warn-soft) 60%, transparent); }
+.filters { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.filters button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-word; }
+svg { display: block; width: 100%; height: auto; }
+.note { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.empty { color: var(--muted); padding: 24px; text-align: center; }
+@media (max-width: 760px) {
+  .split { grid-template-columns: 1fr; }
+  .big { font-size: 28px; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  label { flex: 1 1 140px; }
+  h1 { flex-basis: 100%; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Form filling: baseline vs improved</h1>
+    <label>Results<select id="folder"></select></label>
+    <label>Model<select id="model"></select></label>
+    <label><span><span class="tag a">A</span>Baseline</span><select id="armA"></select></label>
+    <label><span><span class="tag b">B</span>Improved</span><select id="armB"></select></label>
+    <button id="swap" title="Swap A and B">⇄ Swap</button>
+    <button id="theme" title="Toggle light and dark">◐</button>
+  </div>
+</header>
+<main id="main"></main>
+<script>
+const DATA = /*DATA*/null;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const sum = (xs, f) => xs.reduce((t, x) => t + (f(x) || 0), 0);
+const usd = (v) => v >= 1 ? `$${v.toFixed(2)}` : v >= 0.01 ? `$${v.toFixed(3)}` : `$${v.toFixed(4)}`;
+const k = (v) => v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}k` : `${Math.round(v)}`;
+const pct = (v) => `${(v * 100).toFixed(0)}%`;
+const keyOf = (r) => [r.model, r.form, r.patient, r.repeat, r.position ?? ""].join("|");
+const state = { folder: null, model: "all", a: null, b: null, filter: "all", pick: null };
+const saved = (() => { try { return JSON.parse(localStorage.getItem("compare") || "{}"); } catch { return {}; } })();
+const save = () => { try { localStorage.setItem("compare", JSON.stringify({ folder: state.folder, model: state.model, a: state.a, b: state.b })); } catch {} };
+
+function options(select, values, current, label = (v) => v) {
+  select.innerHTML = values.map((v) => `<option value="${esc(v)}"${v === current ? " selected" : ""}>${esc(label(v))}</option>`).join("");
+}
+
+function setup() {
+  const folders = [...new Set(DATA.runs.map((r) => r.folder))];
+  state.folder = folders.includes(saved.folder) ? saved.folder : folders.includes("pilot") ? "pilot" : folders[0];
+  options($("folder"), folders, state.folder);
+  refreshArms(true);
+  $("folder").onchange = (e) => { state.folder = e.target.value; refreshArms(true); };
+  $("model").onchange = (e) => { state.model = e.target.value; state.pick = null; render(); };
+  $("armA").onchange = (e) => { state.a = e.target.value; state.pick = null; render(); };
+  $("armB").onchange = (e) => { state.b = e.target.value; state.pick = null; render(); };
+  $("swap").onclick = () => { [state.a, state.b] = [state.b, state.a]; refreshArms(false); };
+  $("theme").onclick = () => {
+    const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = dark ? "light" : "dark";
+  };
+}
+
+function refreshArms(reset) {
+  const runs = DATA.runs.filter((r) => r.folder === state.folder);
+  const arms = [...new Set(runs.map((r) => r.arm))].sort();
+  const models = ["all", ...new Set(runs.map((r) => r.model))];
+  if (reset) {
+    const improved = (a) => /\+memory|fill-tools/.test(a);
+    state.a = arms.includes(saved.a) && saved.folder === state.folder ? saved.a : arms.find((a) => !improved(a)) || arms[0];
+    state.b = arms.includes(saved.b) && saved.folder === state.folder ? saved.b : arms.find((a) => a !== state.a && improved(a)) || arms.find((a) => a !== state.a) || arms[0];
+    state.model = models.includes(saved.model) && saved.folder === state.folder ? saved.model : "all";
+  }
+  options($("armA"), arms, state.a);
+  options($("armB"), arms, state.b);
+  options($("model"), models, state.model, (m) => m === "all" ? "All models" : m);
+  state.pick = null;
+  render();
+}
+
+function pairs() {
+  const runs = DATA.runs.filter((r) => r.folder === state.folder && (state.model === "all" || r.model === state.model));
+  const A = new Map(runs.filter((r) => r.arm === state.a).map((r) => [keyOf(r), r]));
+  const B = new Map(runs.filter((r) => r.arm === state.b).map((r) => [keyOf(r), r]));
+  const out = [];
+  for (const [key, a] of A) if (B.has(key)) out.push({ key, a, b: B.get(key) });
+  out.sort((x, y) => x.key.localeCompare(y.key));
+  return { out, onlyA: A.size - out.length, onlyB: B.size - out.length };
+}
+
+function totals(rs) {
+  const n = rs.length || 1;
+  const fields = sum(rs, (r) => r.fields), correct = sum(rs, (r) => r.correct);
+  return {
+    n: rs.length, cost: sum(rs, (r) => r.cost_usd), costPer: sum(rs, (r) => r.cost_usd) / n,
+    input: sum(rs, (r) => r.input) / n, cached: sum(rs, (r) => r.cached) / n, output: sum(rs, (r) => r.output) / n,
+    calls: sum(rs, (r) => r.model_calls) / n, seconds: sum(rs, (r) => r.seconds) / n,
+    accuracy: fields ? correct / fields : 0, full: sum(rs, (r) => r.full_form) / n,
+    wrong: sum(rs, (r) => r.wrong), fabricated: sum(rs, (r) => r.fabricated), missed: sum(rs, (r) => r.missed),
+    unsafe: sum(rs, (r) => r.unsafe), failed: sum(rs, (r) => r.failed),
+    hits: sum(rs, (r) => r.memory?.hits), memoryRuns: rs.filter((r) => r.memory).length,
+  };
+}
+const tokens = (t) => t.input + t.cached + t.output;
+
+function stack(t, scale) {
+  const w = (v) => `${(100 * v / scale).toFixed(2)}%`;
+  return `<div class="stack" role="img" aria-label="${k(t.input)} input, ${k(t.cached)} cached, ${k(t.output)} output tokens">
+    <span style="width:${w(t.input)};background:var(--input)"></span><span style="width:${w(t.cached)};background:var(--cached)"></span><span style="width:${w(t.output)};background:var(--output)"></span></div>`;
+}
+
+function side(cls, letter, arm, t, scale) {
+  const errors = t.wrong + t.fabricated + t.unsafe;
+  return `<section class="panel side ${cls}">
+    <div><span class="tag">${letter}</span><span class="arm">${esc(arm)}</span></div>
+    <p class="big num">${usd(t.costPer)}<span class="sub"> per form</span></p>
+    <div class="sub num">≈ ${usd(t.costPer * 1000)} per 1,000 forms · ${usd(t.cost)} for these ${t.n} runs</div>
+    ${stack(t, scale)}
+    <div class="sub num">${k(tokens(t))} tokens per form: ${k(t.input)} input · ${k(t.cached)} cached · ${k(t.output)} output</div>
+    <div class="stats num">
+      <div class="stat"><b>${t.calls.toFixed(1)}</b><span class="sub">model calls / form</span></div>
+      <div class="stat"><b>${t.seconds.toFixed(0)} s</b><span class="sub">time / form</span></div>
+      <div class="stat"><b>${pct(t.accuracy)}</b><span class="sub">fields correct</span></div>
+      <div class="stat"><b>${pct(t.full)}</b><span class="sub">forms fully correct</span></div>
+      <div class="stat"><b class="${errors ? "bad" : ""}">${errors}</b><span class="sub">wrong · invented · unsafe</span></div>
+      <div class="stat"><b class="${t.failed ? "bad" : ""}">${t.failed}</b><span class="sub">failed runs</span></div>
+      ${t.memoryRuns ? `<div class="stat"><b>${(t.hits / t.memoryRuns).toFixed(1)}</b><span class="sub">memory hits / form</span></div>` : ""}
+    </div>
+  </section>`;
+}
+
+function change(a, b, lowerIsBetter = true, fmt = (v) => v) {
+  if (!a && !b) return `<b class="muted">same</b>`;
+  const ratio = a ? b / a : Infinity;
+  const better = lowerIsBetter ? b < a : b > a;
+  const text = !a ? "new" : ratio < 1 ? `−${((1 - ratio) * 100).toFixed(0)}%` : `+${((ratio - 1) * 100).toFixed(0)}%`;
+  return `<b class="num ${b === a ? "muted" : better ? "good" : "bad"}">${text}</b>${a && b && ratio < 1 && lowerIsBetter ? ` <span class="sub num">${(1 / ratio).toFixed(1)}× less</span>` : ""}`;
+}
+
+function deltas(A, B) {
+  const pts = (B.accuracy - A.accuracy) * 100;
+  const errA = A.wrong + A.fabricated + A.unsafe, errB = B.wrong + B.fabricated + B.unsafe;
+  return `<section class="panel"><h2>B compared with A, same runs</h2><div class="deltas">
+    <div class="delta"><span class="sub">Price per form</span>${change(A.costPer, B.costPer)}</div>
+    <div class="delta"><span class="sub">Tokens per form</span>${change(tokens(A), tokens(B))}</div>
+    <div class="delta"><span class="sub">Model calls</span>${change(A.calls, B.calls)}</div>
+    <div class="delta"><span class="sub">Time per form</span>${change(A.seconds, B.seconds)}</div>
+    <div class="delta"><span class="sub">Fields correct</span><b class="num ${pts > 0 ? "good" : pts < 0 ? "bad" : "muted"}">${pts > 0 ? "+" : ""}${pts.toFixed(1)} pts</b></div>
+    <div class="delta"><span class="sub">Wrong · invented · unsafe</span><b class="num ${errB < errA ? "good" : errB > errA ? "bad" : "muted"}">${errA} → ${errB}</b></div>
+  </div>
+  <p class="note">Price is tokens times Fireworks list price (input, cached input, output), so it is approximate. Cached input costs a fraction of fresh input, which is why a run can use many tokens and still cost little.</p></section>`;
+}
+
+function byModel(list) {
+  const models = [...new Set(list.map((p) => p.a.model))];
+  if (models.length < 2) return "";
+  const rows = models.map((m) => {
+    const ps = list.filter((p) => p.a.model === m), A = totals(ps.map((p) => p.a)), B = totals(ps.map((p) => p.b));
+    const price = DATA.prices[m];
+    return `<tr><td>${esc(m)}</td><td class="r num muted">${price ? `$${price.input} / $${price.cacheRead} / $${price.output}` : "?"}</td>
+      <td class="r num ca">${usd(A.costPer)}</td><td class="r num cb">${usd(B.costPer)}</td><td class="r">${change(A.costPer, B.costPer)}</td>
+      <td class="r num ca">${k(tokens(A))}</td><td class="r num cb">${k(tokens(B))}</td>
+      <td class="r num ca">${pct(A.accuracy)}</td><td class="r num cb">${pct(B.accuracy)}</td><td class="r num">${ps.length}</td></tr>`;
+  }).join("");
+  return `<section class="panel"><h2>By model</h2><div class="scroll"><table>
+    <thead><tr><th>Model</th><th class="r">List price per 1M (in / cached / out)</th><th class="r ca">A price</th><th class="r cb">B price</th><th class="r">Change</th>
+    <th class="r ca">A tokens</th><th class="r cb">B tokens</th><th class="r ca">A correct</th><th class="r cb">B correct</th><th class="r">Pairs</th></tr></thead>
+    <tbody>${rows}</tbody></table></div></section>`;
+}
+
+const errs = (r) => (r.wrong || 0) + (r.fabricated || 0) + (r.unsafe || 0) + (r.missed || 0) + (r.failed ? 1 : 0);
+const verdict = (p) => errs(p.b) < errs(p.a) ? "better" : errs(p.b) > errs(p.a) ? "worse" : "same";
+
+function cases(list) {
+  const counts = { all: list.length, worse: list.filter((p) => verdict(p) === "worse").length, better: list.filter((p) => verdict(p) === "better").length };
+  const shown = list.filter((p) => state.filter === "all" || verdict(p) === state.filter);
+  const rows = shown.map((p) => {
+    const v = verdict(p);
+    const acc = (r) => r.failed ? `<span class="chip failed">failed</span>` : `${r.correct}/${r.fields}`;
+    return `<tr class="pick${state.pick === p.key ? " on" : ""}" data-key="${esc(p.key)}" tabindex="0">
+      <td>${esc(p.a.form)}${p.a.position != null ? ` <span class="muted">#${p.a.position + 1}</span>` : ""}</td><td>${esc(p.a.patient)}</td><td class="muted">${esc(p.a.model)}</td>
+      <td class="r num ca">${usd(p.a.cost_usd)}</td><td class="r num cb">${usd(p.b.cost_usd)}</td><td class="r">${change(p.a.cost_usd, p.b.cost_usd)}</td>
+      <td class="r num ca">${k(p.a.input + p.a.cached + p.a.output)}</td><td class="r num cb">${k(p.b.input + p.b.cached + p.b.output)}</td>
+      <td class="r num ca">${p.a.seconds?.toFixed(0)} s</td><td class="r num cb">${p.b.seconds?.toFixed(0)} s</td>
+      <td class="r num ca">${acc(p.a)}</td><td class="r num cb">${acc(p.b)}</td>
+      <td>${v === "same" ? `<span class="chip other">same</span>` : v === "better" ? `<span class="chip correct">B better</span>` : `<span class="chip wrong">B worse</span>`}</td></tr>`;
+  }).join("");
+  const btn = (f, label) => `<button data-filter="${f}" aria-pressed="${state.filter === f}">${label} (${counts[f]})</button>`;
+  return `<section class="panel"><h2>Each run, paired</h2>
+    <div class="filters">${btn("all", "All")}${btn("worse", "B worse")}${btn("better", "B better")}</div>
+    <div class="scroll"><table><thead><tr><th>Form</th><th>Patient</th><th>Model</th>
+      <th class="r ca">A price</th><th class="r cb">B price</th><th class="r">Change</th><th class="r ca">A tokens</th><th class="r cb">B tokens</th>
+      <th class="r ca">A time</th><th class="r cb">B time</th><th class="r ca">A correct</th><th class="r cb">B correct</th><th>Accuracy</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="13" class="empty">No runs match this filter.</td></tr>`}</tbody></table></div>
+    <p class="note">"Worse" and "better" count wrong, invented, unsafe and missed fields plus failed runs. A matching average can hide these, so check them one by one. Click a row to compare its fields and model calls.</p></section>`;
+}
+
+function timeline(p) {
+  const sides = [["a", p.a], ["b", p.b]];
+  const cum = (r) => { let t = 0; return r.calls.map((c) => (t += c.cost)); };
+  const max = Math.max(...sides.map(([, r]) => r.calls.length ? cum(r).at(-1) : r.cost_usd), 1e-9);
+  const steps = Math.max(...sides.map(([, r]) => r.calls.length || r.model_calls || 1), 1);
+  const W = 1100, H = 240, L = 64, R = 12, T = 12, Bm = 28;
+  const x = (i) => L + (W - L - R) * (i / steps), y = (v) => T + (H - T - Bm) * (1 - v / max);
+  let svg = "";
+  for (let g = 0; g <= 4; g++) {
+    const v = max * g / 4;
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${usd(v)}</text>`;
+  }
+  svg += `<text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle" font-size="11" fill="var(--muted)">model call</text>`;
+  for (const [s, r] of sides) {
+    const color = `var(--${s})`;
+    if (r.calls.length) {
+      const pts = [[x(0), y(0)], ...cum(r).map((v, i) => [x(i + 1), y(v)])];
+      svg += `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${pts.map((q) => q.join(",")).join(" ")}"/>`;
+      svg += pts.slice(1).map(([px, py], i) => `<circle cx="${px}" cy="${py}" r="3" fill="${color}"><title>${s.toUpperCase()} call ${i + 1}: ${k(r.calls[i].input)} in, ${k(r.calls[i].cached)} cached, ${k(r.calls[i].output)} out, ${usd(r.calls[i].cost)}</title></circle>`).join("");
+    } else {
+      const n = r.model_calls || 1;
+      svg += `<line x1="${x(0)}" y1="${y(0)}" x2="${x(n)}" y2="${y(r.cost_usd)}" stroke="${color}" stroke-width="2.5" stroke-dasharray="5 4"/><circle cx="${x(n)}" cy="${y(r.cost_usd)}" r="4" fill="${color}"><title>${s.toUpperCase()}: ${n} calls, ${usd(r.cost_usd)} in total</title></circle>`;
+    }
+  }
+  const dashed = sides.some(([, r]) => !r.calls.length);
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Cumulative price per model call for A and B">${svg}</svg>
+    <div class="legend"><span><i style="background:var(--a)"></i>A ${esc(p.a.arm)}</span><span><i style="background:var(--b)"></i>B ${esc(p.b.arm)}</span></div>
+    ${dashed ? `<p class="note">A dashed line means the run logs only its total, so the calls in between are not shown one by one.</p>` : ""}`;
+}
+
+function outcome(r) {
+  if (!r) return `<span class="chip other">not seen</span>`;
+  const o = r.outcome || "other";
+  const cls = ["correct", "wrong", "fabricated", "unsafe", "missed"].includes(o) ? o : o.includes("held") || o.includes("unknown") ? "held" : "other";
+  return `<span class="chip ${cls}">${esc(o.replaceAll("_", " "))}</span>`;
+}
+
+function detail(list) {
+  const p = list.find((q) => q.key === state.pick);
+  if (!p) return "";
+  const A = new Map(p.a.rows.map((r) => [r.fid, r])), B = new Map(p.b.rows.map((r) => [r.fid, r]));
+  const fids = [...new Set([...A.keys(), ...B.keys()])];
+  const same = (x, y) => x && y && x.outcome === y.outcome && JSON.stringify(x.value) === JSON.stringify(y.value);
+  const rows = fids.map((f) => {
+    const a = A.get(f), b = B.get(f), expect = (a || b).expect;
+    const cell = (r) => r ? `<div class="val">${r.value == null || r.value === "" ? `<span class="muted">blank</span>` : esc(JSON.stringify(r.value).replace(/^"|"$/g, ""))}</div>${outcome(r)}` : outcome(null);
+    return `<tr class="${same(a, b) ? "" : "diff"}"><td>${esc(f)}</td><td class="val">${expect == null || expect === "" ? `<span class="muted">no answer</span>` : esc(JSON.stringify(expect).replace(/^"|"$/g, ""))}</td><td class="ca">${cell(a)}</td><td class="cb">${cell(b)}</td></tr>`;
+  }).join("");
+  const diffs = fids.filter((f) => !same(A.get(f), B.get(f))).length;
+  const card = (s, r) => `<div class="panel side ${s}"><div><span class="tag">${s.toUpperCase()}</span><span class="arm">${esc(r.arm)}</span></div>
+    <div class="stats num"><div class="stat"><b>${usd(r.cost_usd)}</b><span class="sub">price</span></div>
+    <div class="stat"><b>${k(r.input + r.cached + r.output)}</b><span class="sub">tokens</span></div>
+    <div class="stat"><b>${r.model_calls}</b><span class="sub">model calls</span></div>
+    <div class="stat"><b>${r.seconds?.toFixed(0)} s</b><span class="sub">time</span></div>
+    <div class="stat"><b>${r.correct}/${r.fields}</b><span class="sub">fields correct</span></div>
+    <div class="stat"><b>${r.tool_calls ?? 0}</b><span class="sub">tool calls</span></div>
+    ${r.memory ? `<div class="stat"><b>${r.memory.hits ?? 0}</b><span class="sub">memory hits</span></div>` : ""}</div>
+    ${r.failed ? `<p class="note bad">Failed: ${esc(r.failure || "no detail")}</p>` : ""}</div>`;
+  return `<section class="panel" id="detail"><h2>${esc(p.a.form)} · ${esc(p.a.patient)} · ${esc(p.a.model)}${p.a.position != null ? ` · form ${p.a.position + 1} in sequence` : ""}</h2>
+    <div class="split">${card("a", p.a)}${card("b", p.b)}</div>
+    <h2 style="margin-top:18px">Price as the run goes</h2>${timeline(p)}
+    <h2 style="margin-top:18px">Fields · ${diffs} differ</h2>
+    <div class="scroll"><table><thead><tr><th>Field</th><th>Expected</th><th class="ca">A entered</th><th class="cb">B entered</th></tr></thead><tbody>${rows}</tbody></table></div>
+  </section>`;
+}
+
+function render() {
+  save();
+  const { out, onlyA, onlyB } = pairs();
+  const main = $("main");
+  if (state.a === state.b) { main.innerHTML = `<section class="panel empty">Pick two different arms.</section>`; return; }
+  if (!out.length) { main.innerHTML = `<section class="panel empty">No runs pair up between ${esc(state.a)} and ${esc(state.b)} here.</section>`; return; }
+  const A = totals(out.map((p) => p.a)), B = totals(out.map((p) => p.b));
+  const scale = Math.max(tokens(A), tokens(B));
+  main.innerHTML = `
+    <div class="split">${side("a", "A", state.a, A, scale)}${side("b", "B", state.b, B, scale)}</div>
+    <div class="legend"><span><i style="background:var(--input)"></i>input tokens</span><span><i style="background:var(--cached)"></i>cached input</span><span><i style="background:var(--output)"></i>output tokens</span>
+      <span>Both bars share one scale. ${out.length} paired runs${onlyA + onlyB ? `; ${onlyA + onlyB} unpaired runs left out` : ""}.</span></div>
+    ${deltas(A, B)}${byModel(out)}${cases(out)}${detail(out)}`;
+  main.querySelectorAll("[data-filter]").forEach((b) => b.onclick = () => { state.filter = b.dataset.filter; render(); });
+  main.querySelectorAll("tr.pick").forEach((tr) => {
+    const open = () => { state.pick = state.pick === tr.dataset.key ? null : tr.dataset.key; history.replaceState(null, "", state.pick ? `#${encodeURIComponent(state.pick)}` : "#"); render(); $("detail")?.scrollIntoView({ behavior: "smooth", block: "start" }); };
+    tr.onclick = open;
+    tr.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } };
+  });
+}
+
+setup();
+if (location.hash.length > 1) {
+  state.pick = decodeURIComponent(location.hash.slice(1));
+  render();
+  $("detail")?.scrollIntoView({ block: "start" });
+}
+</script>
+</body>
+</html>

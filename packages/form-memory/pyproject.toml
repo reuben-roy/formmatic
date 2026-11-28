@@ -1,0 +1,16 @@
+[project]
+name = "form-memory"
+version = "0.1.0"
+description = "Reuse a person's earlier form answers, checked against their record, from any agent harness (CLI, MCP, Agent Skill)."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+form-memory = "form_memory.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["form_memory"]
