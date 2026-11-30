@@ -9,6 +9,7 @@ import time
 from collections import Counter
 
 from .apply_form import apply_field, click_next, same
+from .direct import answer_from_record
 from .inspect_form import inspect_form
 from .map_fields import Usage, map_fields
 from .passport import Passport
@@ -21,8 +22,10 @@ def _request(field) -> dict:
     return {"label": label, "context": context, "options": field.options, "type": field.type}
 
 
-def fill_form(page, passport: Passport, model: str, prices: dict, *, max_rounds: int = 25, memory=None, profile: str = "default") -> dict:
+def fill_form(page, passport: Passport, model: str, prices: dict, *, max_rounds: int = 25, memory=None, profile: str = "default",
+              direct: bool = True) -> dict:
     usage = Usage(prices)
+    direct_keys: set[str] = set()
     done: dict[str, dict] = {}
     labels: dict[str, str] = {}
     fields: dict[str, object] = {}
@@ -49,8 +52,15 @@ def fill_form(page, passport: Passport, model: str, prices: dict, *, max_rounds:
         blocked += [{"label": labels[f.key], "reason": "must be completed by a person"} for f in guarded]
         ask = [f for f in new if not never_fill(f)]
         plan = {}
+        if direct:  # a record field code can read needs neither memory nor the model; one the validator rejects goes on to them
+            for field in ask:
+                answer = answer_from_record(field, passport)
+                if answer and validate(field, answer, passport)["decision"] == "fill":
+                    plan[field.key] = answer
+                    direct_keys.add(field.key)
         if memory is not None and ask:
-            for field, hit in zip(ask, memory.recall(profile, [_request(f) for f in ask], record=passport.data)):
+            pending = [f for f in ask if f.key not in plan]
+            for field, hit in zip(pending, memory.recall(profile, [_request(f) for f in pending], record=passport.data) if pending else []):
                 if hit["status"] == "hit":
                     why = "remembered" if hit["decision"] == "fill" else "the record was checked on an earlier form and has no answer"
                     plan[field.key] = {"decision": hit["decision"], "value": hit["value"], "evidence_fact_ids": hit["evidence"],
@@ -76,18 +86,19 @@ def fill_form(page, passport: Passport, model: str, prices: dict, *, max_rounds:
     final = {f.key: f for f in inspect_form(page).fields}
     unconfirmed = [k for k, c in done.items() if c.get("decision") == "fill" and k in final and not same(final[k], c["value"], final[k].value)]
     report = {"answers": answers, "needs_review": review, "blocked": blocked, "unconfirmed": [labels[k] for k in unconfirmed], "errors": errors,
-              "seconds": round(time.perf_counter() - started, 2), **usage.row()}
+              "seconds": round(time.perf_counter() - started, 2), "direct": len(direct_keys), **usage.row()}
     if memory is not None:
-        report["memory"] = _remember(memory, profile, passport, fields, done, recalled, set(unconfirmed))
+        report["memory"] = _remember(memory, profile, passport, fields, done, recalled, set(unconfirmed) | direct_keys)
     return report
 
 
-def _remember(memory, profile, passport, fields, done, recalled, unconfirmed) -> dict:
+def _remember(memory, profile, passport, fields, done, recalled, skip) -> dict:
     """Keep what was entered without error and not contradicted by the final read (earlier wizard steps cannot be
-    re-read), and what the record was checked for and lacks. Everything else is worked out again next time."""
+    re-read), and what the record was checked for and lacks. Everything else is worked out again next time.
+    Answers code read straight from the record are left out too: the record already holds them."""
     keep = []
     for key, checked in done.items():
-        if key in recalled or key in unconfirmed:
+        if key in recalled or key in skip:
             continue
         if checked.get("decision") == "fill":
             keep.append({**_request(fields[key]), "value": checked["value"], "evidence": checked["evidence"]})

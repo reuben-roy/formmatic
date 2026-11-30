@@ -1,0 +1,30 @@
+[project]
+name = "formmatic"
+version = "0.1.0"
+description = "Faster, safer form filling for any AI agent: code fills what the record and memory answer, the agent answers the rest."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["playwright>=1.45"]
+
+[project.optional-dependencies]
+bench = ["httpx>=0.27"]
+
+[project.scripts]
+formmatic = "formmatic.cli:main"
+form-memory = "form_memory.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["formmatic", "fill_tools", "form_memory"]
+
+[tool.setuptools.package-dir]
+formmatic = "packages/formmatic/formmatic"
+fill_tools = "packages/fill-tools/fill_tools"
+form_memory = "packages/form-memory/form_memory"
+
+[tool.setuptools.package-data]
+formmatic = ["skill/*.md"]

@@ -2,8 +2,8 @@
 
     bench/.venv/bin/python packages/fill-tools/tests/test_memory_pipeline.py
 
-Checks that a second visit asks the model only the per-visit question, that a paraphrased form reuses what it can, and that a changed
-record sends the affected question back to the model. The record is a tiny inline one, not benchmark data.
+Checks that the record's identity fields are answered in code, that a second visit asks the model only the per-visit question, that a
+paraphrased form reuses what it can, and that a changed record changes the answer. The record is a tiny inline one, not benchmark data.
 """
 import copy
 import functools
@@ -37,7 +37,8 @@ current = {"record": RECORD}
 def stub_ask(client, model, user, usage):
     """Answers the four identity questions from the record and abstains on the rest, like a careful model would."""
     usage.calls += 1
-    rows = json.loads(user.split("Questions:\n", 1)[1].split("\n\nRecord:", 1)[0])
+    assert user.startswith("Record:\n"), "the record leads the message, so its lines can be a cached prefix"
+    rows = json.loads(user.split("\n\nQuestions:\n", 1)[1])
     record = current["record"]
     out = []
     for row in rows:
@@ -64,13 +65,13 @@ base = f"http://127.0.0.1:{server.server_address[1]}"
 memory = FormMemory(Path(tempfile.mkdtemp()) / "memory.db")
 
 
-def visit(browser, form: str, record: dict) -> tuple[dict, list[str]]:
+def visit(browser, form: str, record: dict, direct: bool = True) -> tuple[dict, list[str]]:
     asked.clear()
     current["record"] = record
     page = browser.new_page()
     page.goto(f"{base}/{form}/")
     page.wait_for_timeout(200)
-    report = fill_form(page, Passport(copy.deepcopy(record)), "stub", {"input": 0, "cacheRead": 0, "output": 0}, memory=memory, profile="SYN-STUB")
+    report = fill_form(page, Passport(copy.deepcopy(record)), "stub", {"input": 0, "cacheRead": 0, "output": 0}, memory=memory, profile="SYN-STUB", direct=direct)
     assert not page.evaluate("() => window.submitted || false"), "the pipeline must never submit"
     page.close()
     return report, list(asked)
@@ -82,6 +83,7 @@ with sync_playwright() as pw:
     first, first_asked = visit(browser, "primary_care_registration", RECORD)
     print("first visit  ", {k: v for k, v in first["memory"].items() if k != "recalled"}, f"model calls {first['model_calls']}, questions {len(first_asked)}")
     assert first["memory"]["hits"] == 0 and first["memory"]["stored"] > 0 and first["model_calls"] > 0
+    assert first["direct"] >= 4 and not any(re.search(r"first name|last name|date of birth|e-?mail", q, re.I) for q in first_asked), first_asked
     filled = {a["label"]: a["value"] for a in first["answers"]}
     assert filled.get("First name") == "Corina" and filled.get("Date of birth") == "1994-12-18", filled
 
@@ -102,7 +104,14 @@ with sync_playwright() as pw:
     moved["demographics"]["given_name"] = "Cora"
     changed, changed_asked = visit(browser, "primary_care_registration", moved)
     print("record edited", {k: v for k, v in changed["memory"].items() if k != "recalled"}, f"model calls {changed['model_calls']}, questions {len(changed_asked)}")
-    assert any("First name" in q for q in changed_asked), "a changed fact must go back to the model"
+    assert not any("First name" in q for q in changed_asked), "a record field is read from the record, not asked"
+    assert {a["label"]: a["value"] for a in changed["answers"]}["First name"] == "Cora"
+
+    # Without direct answers, memory holds no identity answers (they were read from the record), so the model is asked.
+    plain, plain_asked = visit(browser, "primary_care_registration", moved, direct=False)
+    print("no direct    ", {k: v for k, v in plain["memory"].items() if k != "recalled"}, f"model calls {plain['model_calls']}, questions {len(plain_asked)}")
+    assert plain["direct"] == 0 and any("First name" in q for q in plain_asked), plain_asked
+    changed = plain
     assert {a["label"]: a["value"] for a in changed["answers"]}["First name"] == "Cora"
     assert {a["label"]: a["value"] for a in changed["answers"]}["Last name"] == "Rutherford"
 

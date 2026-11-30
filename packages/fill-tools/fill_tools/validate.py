@@ -27,7 +27,10 @@ def _option(value, options: list[str]):
     exact = [o for o in options if o.lower() == text]
     if exact:
         return exact[0]
-    near = [o for o in options if text and (text in o.lower() or o.lower() in text)]
+    # Whole words only, so "US" is not found inside "Australia", nor "male" inside "Female".
+    def within(short: str, long: str) -> bool:
+        return bool(short) and re.search(rf"(?<![a-z0-9]){re.escape(short)}(?![a-z0-9])", long) is not None
+    near = [o for o in options if within(text, o.lower()) or within(o.lower(), text)]
     return near[0] if len(near) == 1 else None
 
 

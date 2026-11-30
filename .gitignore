@@ -14,3 +14,4 @@ node_modules/
 /bench/*.log
 /bench/results*.jsonl
 !/bench/results_ablation.jsonl
+/build/

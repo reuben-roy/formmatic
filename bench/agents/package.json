@@ -1,0 +1,8 @@
+{
+  "name": "formmatic-bench-agents",
+  "private": true,
+  "description": "The browser tool every harness gets in both arms of the agent benchmark, pinned.",
+  "dependencies": {
+    "@playwright/mcp": "0.0.85"
+  }
+}

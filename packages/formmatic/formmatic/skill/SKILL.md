@@ -1,0 +1,56 @@
+---
+name: formmatic
+description: Fill web forms for the person quickly and safely. Use whenever you are asked to fill in, complete or apply through a web form (registration, intake, application, insurance, rental, checkout details), before clicking or typing into fields yourself.
+---
+
+# formmatic
+
+formmatic fills a web form in a few calls instead of one call per field. Code reads the page, fills every field the person's record or their earlier answers already settle, and steps through multi-step forms. You only answer the questions that need judgement, from record lines it hands you. Every value is checked against the record before it reaches the page, and nothing is ever submitted.
+
+Use the MCP tools `fill_form`, `answer_fields` and `save_fact` if you have them. Otherwise run the same steps as shell commands: `formmatic fill`, `formmatic answer` and `formmatic fact`. Both print the same JSON.
+
+## 1. Open the form
+
+```bash
+formmatic fill "https://example.com/apply"
+```
+
+formmatic attaches to your everyday Chrome if remote debugging is enabled (`chrome://inspect/#remote-debugging`), or opens its own Chrome window otherwise, reusing any tab already showing the form. Leave the URL out to keep working on the form already open. Add `--restart` to start the form again.
+
+## 2. Answer what is left
+
+When the result says `"status": "needs_answers"`, it holds `questions` and the `record` lines they need. Answer every question from those lines only:
+
+- `fill`: give the `value` and cite the `evidence` ids or paths shown at the start of the lines you used. Where `options` are given, copy one exactly, or a list of them for `checks` fields.
+- `needs_user_input`: the record has no answer. Leave the value empty. Never guess, and never use details from elsewhere in the conversation unless the person gave them.
+- `needs_review`: the fact is conflicted, expired or unclear.
+
+```bash
+formmatic answer - <<'EOF'
+[{"id": "q1", "decision": "fill", "value": "Acme Corp", "evidence": ["P0003"]},
+ {"id": "q2", "decision": "needs_user_input", "reason": "no pharmacy in the record"}]
+EOF
+```
+
+Repeat until `"status": "done"`. Each round may bring new questions that earlier answers revealed.
+
+## 3. Hand back
+
+The final report lists what was filled, `needs_review` (things the person must check or supply), `blocked` (signatures, consent and staff-only fields, which a person must complete), and `unconfirmed` (values the page did not keep). Tell the person what is left, and that they review and submit the form themselves. Never press Submit.
+
+## When the person tells you something
+
+If the person gives a detail that is not in their record, save it first, then cite the id it returns:
+
+```bash
+formmatic fact work.employer "Acme Corp"      # -> {"cite": "P0003", ...}
+formmatic fact email "sam@example.com"        # common fields go to their usual place -> {"cite": "contact.email"}
+```
+
+Saved facts and answers are reused on the next form, so the person never types the same thing twice.
+
+## If something goes wrong
+
+- `formmatic doctor` checks the browser, the database and the harness setup.
+- If a widget cannot be filled, it shows up under `needs_review` with the reason "could not be applied". Use your own browser tool on that field only. formmatic's Chrome listens for remote control at the `browser` address in `formmatic doctor`.
+- Run setup again with `formmatic setup` if the tools are missing.

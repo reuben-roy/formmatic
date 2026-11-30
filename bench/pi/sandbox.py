@@ -6,13 +6,14 @@ profile that denies reads of credentials and of the benchmark's gold labels, and
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parents[1]
 REPO = BENCH.parent
 HOME = Path.home()
-NODE_DIR = str(Path("/Users/reuben/.local/bin"))
+NODE_DIR = str(Path(shutil.which("node") or "/usr/local/bin/node").resolve().parent)  # the Node that runs Pi
 
 DENY_READ = [REPO / ".env", REPO / ".git", BENCH / "harness", BENCH / "results", HOME / ".ssh", HOME / ".aws",
              HOME / ".config", HOME / ".pi", HOME / ".claude", HOME / ".gnupg", HOME / ".npmrc", HOME / ".netrc",

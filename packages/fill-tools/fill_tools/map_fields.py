@@ -56,6 +56,10 @@ def parse(text: str) -> dict:
     return json.loads(text[start:text.rfind("}") + 1])
 
 
+class BadReply(ValueError):
+    """The model answered, but not with the JSON asked for. Asking again the same way at temperature 0 rarely helps."""
+
+
 def ask(client: httpx.Client, model: str, user: str, usage: Usage) -> list[dict]:
     body = {"model": f"accounts/fireworks/models/{model}", "temperature": 0, "max_tokens": 16000, "reasoning_effort": "low",
             "response_format": {"type": "json_object"}, "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]}
@@ -68,12 +72,21 @@ def ask(client: httpx.Client, model: str, user: str, usage: Usage) -> list[dict]
                 raise httpx.HTTPError(f"status {reply.status_code}")
             reply.raise_for_status()
             data = reply.json()
-            usage.add(data.get("usage") or {}, time.perf_counter() - started)
-            return parse(data["choices"][0]["message"]["content"] or "")["answers"]
-        except (httpx.HTTPError, ValueError, KeyError) as error:
+        except (httpx.HTTPError, ValueError) as error:
             last = error
             usage.failed_calls += 1
             time.sleep(1.5 * (attempt + 1))
+            continue
+        usage.add(data.get("usage") or {}, time.perf_counter() - started)
+        try:
+            answers = parse(data["choices"][0]["message"]["content"] or "")["answers"]
+        except (ValueError, KeyError, TypeError, IndexError) as error:
+            usage.failed_calls += 1
+            raise BadReply(str(error)) from error
+        if not isinstance(answers, list):
+            usage.failed_calls += 1
+            raise BadReply("answers is not a list")
+        return answers
     raise RuntimeError(f"model call failed: {last}")
 
 
@@ -83,11 +96,21 @@ def map_fields(fields: list, passport, model: str, usage: Usage) -> dict[str, di
     batches = [list(short.items())[i:i + BATCH] for i in range(0, len(short), BATCH)]
 
     def one(batch) -> list[dict]:
+        """A reply that cannot be read loses every answer in it, so the batch is asked again in halves. A single question
+        that still fails gets no answer, and the validator sends it to review."""
         rows = [{**field.public(), "field_key": key} for key, field in batch]
         record = passport.retrieve([field.asked() for _, field in batch])
-        user = f"Questions:\n{json.dumps(rows, indent=0)}\n\nRecord:\n{record}"
-        with httpx.Client(timeout=120) as client:
-            return ask(client, model, user, usage)
+        # The record goes first: its identity lines are the same for every batch and form of this person, so with the
+        # system prompt they make a prefix the provider can serve from its cache.
+        user = f"Record:\n{record}\n\nQuestions:\n{json.dumps(rows, indent=0)}"
+        try:
+            with httpx.Client(timeout=120) as client:
+                return ask(client, model, user, usage)
+        except BadReply:
+            if len(batch) == 1:
+                return []
+            middle = len(batch) // 2
+            return one(batch[:middle]) + one(batch[middle:])
 
     plan = {}
     with concurrent.futures.ThreadPoolExecutor(PARALLEL) as pool:
