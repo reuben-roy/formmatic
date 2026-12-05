@@ -50,6 +50,13 @@ def tool_inputs(row: dict) -> list[str]:
                     inputs.append(calls)
         else:
             inputs.append("<<no transcript found>>")
+    elif row["harness"] == "pi":
+        for e in events:
+            msg = e.get("message") or {}
+            if e.get("type") == "message_end" and msg.get("role") == "assistant":
+                for part in msg.get("content") or []:
+                    if part.get("type") == "toolCall":
+                        inputs.append(json.dumps(part.get("arguments")))
     return inputs
 
 

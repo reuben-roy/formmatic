@@ -504,7 +504,221 @@ def test_forms() -> list[Form]:
                                F("reason", "Why do you want to enroll?", "textarea")]),
         Section("Emergency", [F("ec_name", "Emergency contact"), F("ec_phone", "Emergency phone"), F("signature", "Student signature"), F("office", "Registrar use: student number")]),
     ], layout="wrap", controlled=True)
-    return [specialty, cardio, preadmit, telehealth, behavioral, long_form, claim, enroll]
+    job = Form("job_application", "Cobalt Ridge Logistics: Employment Application", "test", "general", [
+        Section("Applicant", [
+            F("first", "Applicant's first name", required=True), F("middle", "Applicant's middle name"),
+            F("last", "Applicant's last name", required=True), F("dob", "Applicant's date of birth", "date"),
+            F("ssn4", "Final four digits of your SSN"), F("phone", "Mobile number for interview calls", "phonemask"),
+            F("email", "Email address for correspondence"),
+        ]),
+        Section("Where you live", [
+            F("street", "Street and apartment number"), F("city", "City you live in"),
+            F("state", "State you live in", "select", STATE), F("zip", "ZIP at your home address"),
+        ]),
+        Section("Work history", [
+            F("occupation", "Your current or most recent job title"), F("employer", "Company you work for now"),
+            F("school", "Highest school or training program completed"), F("grad_year", "Year you finished that program", "number"),
+        ]),
+        Section("Voluntary self-identification", [
+            F("sex", "Sex (optional, for federal reporting)", "radio", SEX_FULL),
+            F("race", "Racial background (optional)", "select", RACE),
+            F("ethnicity", "Of Hispanic or Latino origin? (optional)", "select", ETHNIC),
+        ]),
+        Section("Sign and submit", [
+            F("signature", "Applicant's signature (type full name)"), F("office", "Recruiter use only: application reference"),
+        ]),
+    ], layout="wrap", controlled=True)
+    dental = Form("dental_new_patient", "Brightwell Dental Group: New Patient Questionnaire", "test", "medical", [
+        Section("Step 1: Patient identity", [
+            F("first", "Patient's first name", required=True), F("last", "Patient's last name", required=True),
+            F("dob", "Patient's date of birth", "date", required=True),
+            F("sex", "Sex shown on the patient's record", "radio", SEX_FULL),
+            F("phone", "Mobile number for text reminders", "phonemask"),
+            F("email", "Email for appointment confirmations"),
+        ]),
+        Section("Step 2: Home address", [
+            F("street", "Street where the patient lives"), F("city", "City where the patient lives"),
+            F("state", "State where the patient lives", "combo", STATE), F("zip", "ZIP at that address"),
+        ]),
+        Section("Step 3: Dental coverage", [
+            F("insurer", "Dental insurance carrier", "combo", INSURER), F("member_id", "Member number on the dental card"),
+            F("group_no", "Group code on the dental card"),
+        ]),
+        Section("Step 4: Medical background", [
+            F("takes_meds", "Does the patient take prescription medicine now?", "radio", YN),
+            F("active_meds", "Name each prescription", "textarea", when=("takes_meds", "Yes")),
+            F("has_allergy", "Is the patient allergic to any medicine?", "radio", YN),
+            F("allergies", "Name the medicine and the reaction", "textarea", when=("has_allergy", "Yes")),
+            F("smoking", "Does the patient use tobacco?", "select", SMOKE),
+            F("pregnant", "Is there any chance the patient is pregnant?", "radio", YNU),
+            F("dxs", "Has the patient ever been treated for any of these?", "matrix", YN,
+              rows=[("dx_diabetes", "Diabetes"), ("dx_hypertension", "High blood pressure"),
+                    ("dx_heart", "Heart trouble"), ("dx_asthma", "Asthma")]),
+        ]),
+        Section("Step 5: Today's visit", [
+            F("reason", "What bothers the patient today?", "textarea"),
+            F("signature", "Type the patient's full name to sign"), F("office", "Staff use only: chart opened by"),
+        ]),
+    ], layout="table", wizard=True, controlled=True)
+    gym = Form("gym_membership", "Ironline Fitness Club: Membership Enrollment", "test", "general", [
+        Section("Member", [
+            F("full_name", "Name exactly as it appears on your photo ID", required=True),
+            F("dob", "Birth date used to verify your age", "dateparts"),
+            F("phone", "Mobile number on file", "phonemask"), F("email", "Email address for receipts"),
+        ]),
+        Section("Where you live", [
+            F("street", "Street and unit number"), F("city", "City or town"),
+            F("state", "State of residence", "select", STATE), F("zip", "ZIP code for your home"),
+        ]),
+        Section("Who to call", [
+            F("ec_name", "Person to call if you are injured"),
+            F("ec_relation", "That person's relationship to you", "select", RELATION),
+            F("ec_phone", "That person's phone number", "phonemask"),
+        ]),
+        Section("Activity level", [
+            F("exercise", "How many days a week do you exercise now?", "select",
+              {"None": "none", "1-2 times per week": "1-2 times per week", "3 or more times per week": "3 or more times per week"}),
+            F("symptom", "Any injury or condition the trainers should know about?", "textarea"),
+        ]),
+        Section("Agreement", [
+            F("occupation", "Line of work"), F("signature", "Member signature (type your full name)"),
+            F("office", "Front desk use only: membership number"),
+        ]),
+    ], layout="aria", controlled=True, opaque=True)
+    triage = Form("emergency_triage", "Riverside Emergency Department: Triage Record", "test", "medical", [
+        Section("Arrival", [
+            F("first", "Patient's given name", required=True), F("last", "Patient's family name", required=True),
+            F("dob", "Date of birth from the chart", "date", required=True), F("sex", "Recorded sex", "radio", SEX_FULL),
+            F("age", "Age in years at arrival", "number"), F("phone", "Callback number", "phonemask"),
+            F("pregnant", "Pregnancy possible?", "radio", YNU),
+        ]),
+        Section("Vital signs", [
+            F("height_cm", "Height in centimeters", "number"), F("weight_kg", "Weight in kilograms", "number"),
+            F("bp_sys", "Systolic pressure", "number"), F("bp_dia", "Diastolic pressure", "number"),
+            F("pulse", "Heart rate at triage", "number"), F("bmi", "Body mass index on arrival", "number"),
+        ], shadow=True),
+        Section("Home medicines and allergies", [
+            F("takes_meds", "Does the patient take medicine at home?", "radio", YN),
+            F("active_meds", "List each home medicine", "repeat", sub=[("name", "Medicine"), ("dose", "Dose"), ("freq", "Frequency")],
+              hint="Add medicine", when=("takes_meds", "Yes")),
+            F("has_allergy", "Does the patient have any allergies?", "radio", YN),
+            F("allergies", "Describe each allergy", "textarea", when=("has_allergy", "Yes")),
+        ]),
+        Section("Assessment", [
+            F("symptom", "Why did the patient come in?", "textarea"),
+            F("dxs", "Known medical history", "ariamatrix", YN,
+              rows=[("dx_diabetes", "Diabetes"), ("dx_hypertension", "High blood pressure"), ("dx_heart", "Heart trouble"),
+                    ("dx_asthma", "Asthma"), ("dx_copd", "COPD or emphysema"), ("dx_depression", "Depression")]),
+            F("smoking", "Tobacco habits", "select", SMOKE), F("alcohol", "Alcohol habits", "select", ALCOHOL),
+        ]),
+        Section("Handoff", [F("signature", "Triage nurse signature"), F("office", "Armband number (staff only)")]),
+    ], layout="for", controlled=True)
+    guarantor = Form("lease_guarantor", "Halden Property Group: Guarantor Application", "test", "general", [
+        Section("Guarantor identity", [
+            F("first", "Guarantor's first name", required=True), F("last", "Guarantor's last name", required=True),
+            F("dob", "Guarantor's date of birth", "date"), F("ssn4", "Last four of the guarantor's SSN"),
+            F("phone", "Guarantor's mobile number", "phonemask"), F("email", "Guarantor's email address"),
+        ]),
+        Section("Current residence", [
+            F("street", "Street the guarantor lives on"), F("city", "City the guarantor lives in"),
+            F("state", "State the guarantor lives in", "combo", STATE), F("zip", "ZIP of that residence"),
+            F("landlord", "Name of the current landlord"), F("landlord_phone", "Phone number of the current landlord"),
+            F("rent", "Monthly rent the guarantor pays (USD)", "number"),
+        ]),
+        Section("Income", [
+            F("occupation", "Guarantor's occupation"), F("employer", "Guarantor's employer"),
+            F("income", "Guarantor's monthly income (USD)", "number"),
+        ]),
+        Section("Signature", [
+            F("signature", "Guarantor's signature (type full name)"),
+            F("office", "Leasing office use only: guarantor file number"),
+        ]),
+    ], layout="table", controlled=True)
+    school = Form("school_health_clearance", "Fairmont County Schools: Health Clearance Packet", "test", "medical", [
+        Section("Student", [
+            F("first", "Student's first name", required=True), F("last", "Student's family name", required=True),
+            F("dob", "Student's date of birth", "date", required=True), F("sex", "Student's sex", "radio", SEX),
+            F("language", "Primary language spoken by the student", "combo", LANGUAGE),
+            F("school", "School the student attends"),
+        ]),
+        Section("Home and guardians", [
+            F("street", "Street the student lives on"), F("city", "City the student lives in"),
+            F("state", "State the student lives in", "select", STATE), F("zip", "ZIP of the student's home"),
+            F("ec_name", "Parent or guardian name"), F("ec_relation", "Guardian's relationship to the student", "select", RELATION),
+            F("ec_phone", "Guardian's phone number", "phonemask"),
+        ], shadow=True),
+        Section("Health record", [
+            F("had_flu_shot", "Has the student had an influenza vaccine this year?", "radio", YN),
+            F("flu_date", "Date of the influenza vaccine", "date"),
+            F("had_covid_shot", "Has the student had a COVID-19 vaccine?", "radio", YN),
+            F("allergies", "Allergies the school should know about", "repeat", sub=[("name", "Allergen"), ("reaction", "Reaction")],
+              hint="Add allergy"),
+            F("takes_meds", "Does the student take medicine during the school day?", "radio", YN),
+            F("active_meds", "Which medicines does the student take?", "textarea", when=("takes_meds", "Yes")),
+            F("dx_asthma", "Does the student have asthma?", "radio", YN),
+            F("surgeries", "Past surgeries and the year", "textarea"),
+        ]),
+        Section("Consent", [
+            F("signature", "Guardian signature (type full name)"),
+            F("office", "School nurse use only: clearance code"),
+        ]),
+    ], layout="aria")
+    travel = Form("travel_insurance_app", "Voyager Shield: Single-Trip Travel Insurance Application", "test", "general", [
+        Section("Traveller", [
+            F("full_name", "Traveller's full legal name", required=True),
+            F("dob", "Traveller's birth date", "dateparts", required=True),
+            F("sex", "Traveller's sex", "select", SEX_FULL),
+            F("phone", "Number where you can be reached while away", "phonemask"),
+            F("email", "Email for your policy documents"),
+        ]),
+        Section("Home address", [
+            F("street", "Street at your home address"), F("city", "City at your home address"),
+            F("state", "State at your home address", "combo", STATE), F("zip", "ZIP code at your home address"),
+        ]),
+        Section("Trip and health", [
+            F("reason", "Describe your trip and planned activities", "textarea"),
+            F("has_allergy", "Do you have any allergies?", "radio", YN),
+            F("allergies", "List every allergy", "textarea", when=("has_allergy", "Yes")),
+            F("takes_meds", "Do you take medicine regularly?", "radio", YN),
+            F("active_meds", "Name each medicine", "repeat", sub=[("name", "Medicine"), ("dose", "Dose")],
+              hint="Add medicine", when=("takes_meds", "Yes")),
+            F("pregnant", "Are you pregnant or could you be?", "radio", YNU),
+            F("smoking", "Do you smoke?", "radio", SMOKE2),
+        ]),
+        Section("Existing coverage", [
+            F("insurer", "Your current medical insurer", "combo", INSURER), F("member_id", "Member number on that plan"),
+            F("signature", "Signature of the traveller (type full name)"),
+            F("office", "Underwriter use only: policy sequence"),
+        ]),
+    ], layout="wrap", wizard=True, opaque=True)
+    vision = Form("vision_clinic_intake", "ClearSight Eye Care: New Patient Intake", "test", "medical", [
+        Section("Patient", [
+            F("first", "First name of the patient", required=True), F("last", "Last name of the patient", required=True),
+            F("dob", "Patient's birthday", "date", required=True), F("sex", "Sex on the patient's insurance", "radio", SEX),
+            F("phone", "Phone number for visit reminders", "phonemask"), F("email", "Email for visit summaries"),
+        ]),
+        Section("Coverage", [
+            F("insurer", "Vision plan or health plan", "combo", INSURER), F("member_id", "Member number on the vision plan"),
+            F("group_no", "Group number on the vision plan"), F("pharmacy", "Pharmacy for eye drops"),
+            F("pharmacy_phone", "Pharmacy phone number"),
+        ], iframe=True),
+        Section("Eye health", [
+            F("dxs", "Has a doctor ever said you have any of these?", "ariamatrix", YN,
+              rows=[("dx_diabetes", "Diabetes"), ("dx_hypertension", "High blood pressure"), ("dx_heart", "Heart trouble"),
+                    ("dx_stroke", "Stroke"), ("dx_arthritis", "Arthritis")]),
+            F("takes_meds", "Do you currently take any medicine?", "radio", YN),
+            F("active_meds", "List each medicine", "textarea", when=("takes_meds", "Yes")),
+            F("has_allergy", "Are you allergic to any eye drops or medicines?", "radio", YN),
+            F("allergies", "Which ones, and what happens?", "textarea", when=("has_allergy", "Yes")),
+            F("smoking", "Smoking history", "radio", SMOKE2),
+        ]),
+        Section("Closing", [
+            F("reason", "What eye problems bring you in?", "textarea"), F("signature", "Patient's signature (type full name)"),
+            F("office", "Clinic staff use only: chart ID"),
+        ]),
+    ], layout="placeholder", controlled=True)
+    return [specialty, cardio, preadmit, telehealth, behavioral, long_form, claim, enroll,
+            job, dental, gym, triage, guarantor, school, travel, vision]
 
 
 def all_forms() -> dict[str, Form]:

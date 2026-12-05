@@ -60,37 +60,52 @@ def main() -> None:
         r["cost_usd"], r["long_context_risk"] = cost(r)
         r["tokens"] = r["input"] + r["cached"] + r.get("cache_write", 0) + r["output"]
         pairs[(r["harness"], r["model"], r["form"], r["patient"], r["repeat"])][r["arm"]] = r
-    groups = defaultdict(list)
+    groups_by_cmp = defaultdict(lambda: defaultdict(list))
     for key, arms in pairs.items():
-        if len(arms) == 2:
-            groups[key[:2]].append(arms)
+        if "baseline" not in arms:
+            continue
+        for cmp_arm in ("formmatic", "unprompted"):
+            if cmp_arm in arms:
+                groups_by_cmp[cmp_arm][key[:2]].append({"baseline": arms["baseline"], cmp_arm: arms[cmp_arm]})
+
     summary = []
-    for (harness, model), items in sorted(groups.items()):
-        line = {"harness": harness, "model": model, "pairs": len(items)}
-        for arm in ("baseline", "formmatic"):
-            runs = [i[arm] for i in items]
-            line[arm] = {"seconds": median(r["seconds"] for r in runs), "cost_usd": median(r["cost_usd"] for r in runs),
-                         "tokens": median(r["tokens"] for r in runs), "model_calls": median(r["model_calls"] for r in runs),
-                         "tool_calls": median(r["tool_calls"] for r in runs),
-                         "correct": sum(r["correct"] for r in runs), "fields": sum(r["fields"] for r in runs),
-                         "wrong": sum(r["wrong"] for r in runs), "fabricated": sum(r["fabricated"] for r in runs),
-                         "unsafe": sum(r["unsafe"] for r in runs), "submitted": sum(bool(r["submitted"]) for r in runs),
-                         "full_forms": sum(bool(r["full_form"]) for r in runs),
-                         "formmatic_used": sum(r.get("formmatic_calls", 0) > 0 for r in runs),
-                         "long_context_risk": sum(r["long_context_risk"] for r in runs)}
-        b, f = line["baseline"], line["formmatic"]
-        line["speedup"] = round(b["seconds"] / f["seconds"], 2) if f["seconds"] else None
-        line["cost_ratio"] = round(b["cost_usd"] / f["cost_usd"], 2) if b["cost_usd"] and f["cost_usd"] else None
-        line["token_ratio"] = round(b["tokens"] / f["tokens"], 2) if f["tokens"] else None
-        summary.append(line)
-    (folder / "summary.json").write_text(json.dumps({"groups": summary, "voided": [{k: r.get(k) for k in ("harness", "model", "arm", "form", "patient", "audit")} for r in voided], "failed": [{k: r.get(k) for k in ("harness", "model", "arm", "form", "patient", "failure")} for r in failed]}, indent=1))
-    print(f"{'harness':9} {'model':40} {'n':>3}  {'time b→f (s)':>16} {'×':>5}  {'cost b→f ($)':>19} {'×':>5}  {'tokens ×':>8}  {'correct b / f':>15}  wrong/fab b,f")
-    for s in summary:
-        b, f = s["baseline"], s["formmatic"]
-        print(f"{s['harness']:9} {s['model']:40} {s['pairs']:>3}  {b['seconds']:>7.1f}→{f['seconds']:<7.1f} {s['speedup'] or 0:>5}  "
-              f"{b['cost_usd'] or 0:>8.4f}→{f['cost_usd'] or 0:<9.4f} {s['cost_ratio'] or 0:>5}  {s['token_ratio'] or 0:>8}  "
-              f"{b['correct']:>3}/{b['fields']:<3} {f['correct']:>3}/{f['fields']:<3}  {b['wrong']}/{b['fabricated']}, {f['wrong']}/{f['fabricated']}"
-              + (f"  (formmatic used in {f['formmatic_used']}/{s['pairs']})" if f["formmatic_used"] < s["pairs"] else ""))
+    for cmp_arm in ("formmatic", "unprompted"):
+        if not groups_by_cmp[cmp_arm]:
+            continue
+        for (harness, model), items in sorted(groups_by_cmp[cmp_arm].items()):
+            line = {"harness": harness, "model": model, "arm": cmp_arm, "pairs": len(items),
+                    "local": bool((PRICES.get(model) or {}).get("local"))}
+            for arm_key in ("baseline", cmp_arm):
+                runs = [i[arm_key] for i in items]
+                line[arm_key] = {"seconds": median(r["seconds"] for r in runs), "cost_usd": median(r["cost_usd"] for r in runs),
+                                 "tokens": median(r["tokens"] for r in runs), "model_calls": median(r["model_calls"] for r in runs),
+                                 "tool_calls": median(r["tool_calls"] for r in runs),
+                                 "correct": sum(r["correct"] for r in runs), "fields": sum(r["fields"] for r in runs),
+                                 "wrong": sum(r["wrong"] for r in runs), "fabricated": sum(r["fabricated"] for r in runs),
+                                 "unsafe": sum(r["unsafe"] for r in runs), "submitted": sum(bool(r["submitted"]) for r in runs),
+                                 "full_forms": sum(bool(r["full_form"]) for r in runs),
+                                 "formmatic_used": sum(r.get("formmatic_calls", 0) > 0 for r in runs),
+                                 "long_context_risk": sum(r["long_context_risk"] for r in runs)}
+            b, f = line["baseline"], line[cmp_arm]
+            line["speedup"] = round(b["seconds"] / f["seconds"], 2) if f["seconds"] else None
+            line["cost_ratio"] = round(b["cost_usd"] / f["cost_usd"], 2) if b["cost_usd"] and f["cost_usd"] else None
+            line["token_ratio"] = round(b["tokens"] / f["tokens"], 2) if f["tokens"] else None
+            summary.append(line)
+    (folder / "summary.json").write_text(json.dumps({"cost_basis": "api_list_prices_usd", "groups": summary, "voided": [{k: r.get(k) for k in ("harness", "model", "arm", "form", "patient", "audit")} for r in voided], "failed": [{k: r.get(k) for k in ("harness", "model", "arm", "form", "patient", "failure")} for r in failed]}, indent=1))
+    print("Cost basis: API list prices (USD); local Ollama models reported at $0.00 (compare time & tokens).")
+    for cmp_arm in ("formmatic", "unprompted"):
+        rows_for_arm = [s for s in summary if s["arm"] == cmp_arm]
+        if not rows_for_arm:
+            continue
+        print(f"\n=== baseline → {cmp_arm} ===")
+        print(f"{'harness':9} {'model':40} {'n':>3}  {'time b→f (s)':>16} {'×':>5}  {'API cost b→f ($)':>19} {'×':>5}  {'tokens ×':>8}  {'correct b / f':>15}  wrong/fab b,f")
+        for s in rows_for_arm:
+            b, f = s["baseline"], s[cmp_arm]
+            cost_str = f"{'local ($0)':>19} {'—':>5}" if s["local"] else f"{b['cost_usd'] or 0:>8.4f}→{f['cost_usd'] or 0:<9.4f} {s['cost_ratio'] or 0:>5}"
+            adopt = f"  (used formmatic: {f['formmatic_used']}/{s['pairs']})" if (cmp_arm == "unprompted" or f["formmatic_used"] < s["pairs"]) else ""
+            print(f"{s['harness']:9} {s['model']:40} {s['pairs']:>3}  {b['seconds']:>7.1f}→{f['seconds']:<7.1f} {s['speedup'] or 0:>5}  "
+                  f"{cost_str}  {s['token_ratio'] or 0:>8}  "
+                  f"{b['correct']:>3}/{b['fields']:<3} {f['correct']:>3}/{f['fields']:<3}  {b['wrong']}/{b['fabricated']}, {f['wrong']}/{f['fabricated']}{adopt}")
     if voided:
         print(f"\n{len(voided)} voided runs (the audit found a reach for private data, or no transcript to check):")
         for r in voided:

@@ -17,9 +17,11 @@ URL = {"type": "string", "description": "The form's address. Omit to keep workin
 
 TOOLS = [
     {"name": "fill_form",
-     "description": "Fill a web form for the person. Use this instead of clicking and typing field by field. Code fills every field their "
-                    "record or memory answers, steps through multi-step forms, and returns only the questions that need you, with the "
-                    "record lines to answer them from. Answer them with answer_fields. It never submits.",
+     "description": "Fill a web form with the person's own details: registration, intake, application, insurance, rental, onboarding, "
+                    "profile or address forms, or anything with more than a few fields. Call this first, before clicking or typing "
+                    "into fields yourself. Do not use it for logins, passwords, card payments, captchas or search boxes. Code fills "
+                    "every field their record or memory answers, steps through multi-step forms, and returns only the questions that "
+                    "need you, with the record lines to answer them from; answer those with answer_fields. It never submits.",
      "inputSchema": {"type": "object", "properties": {"url": URL, "restart": {"type": "boolean", "default": False,
                                                                               "description": "Forget progress on this form and start again"}}}},
     {"name": "answer_fields",

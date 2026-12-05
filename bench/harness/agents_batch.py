@@ -13,6 +13,7 @@ import json
 import random
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -26,8 +27,10 @@ MATRIX = {
     "claude": ["haiku", "sonnet", "opus"],
     "codex": ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"],
     "opencode": ["opencode-go/muse-spark-1.3-contributor", "opencode-go/deepseek-v4.1-flash"],
+    "pi": ["ollama/qwen3.8:27b"],
 }
-ARMS = ("baseline", "formmatic")
+ARMS = ("baseline", "formmatic", "unprompted")
+_LOCAL_LOCK = threading.Lock()
 
 
 def tag(job: dict) -> str:
@@ -39,6 +42,7 @@ def plan(args) -> list[dict]:
     forms = args.forms or [f.name for f in form_lib.all_forms().values() if f.split == split]
     patients = sorted(pp.splits()[split])[: args.patients]
     only = {tuple(o.split(":", 1)) for o in args.only} if args.only else None
+    arms = tuple(args.arms) if args.arms else ARMS
     jobs = []
     for harness, models in MATRIX.items():
         for model in models:
@@ -47,7 +51,7 @@ def plan(args) -> list[dict]:
             for form in forms:
                 for patient in patients:
                     for repeat in range(1, args.repeats + 1):
-                        jobs += [{"harness": harness, "model": model, "arm": arm, "form": form, "patient": patient, "repeat": repeat} for arm in ARMS]
+                        jobs += [{"harness": harness, "model": model, "arm": arm, "form": form, "patient": patient, "repeat": repeat} for arm in arms]
     random.Random(args.seed).shuffle(jobs)
     return jobs
 
@@ -57,6 +61,7 @@ def main() -> None:
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--run", action="store_true")
     ap.add_argument("--only", nargs="*", help="harness:model pairs, or harness:*")
+    ap.add_argument("--arms", nargs="*", choices=ARMS, help="subset of arms to run (default: all)")
     ap.add_argument("--forms", nargs="*")
     ap.add_argument("--patients", type=int, default=2, help="how many patients of the split, per form")
     ap.add_argument("--repeats", type=int, default=1)
@@ -83,7 +88,11 @@ def main() -> None:
                    "--form", job["form"], "--patient", job["patient"], "--repeat", str(job["repeat"]), "--out-dir", args.out_dir]
         command += ["--heldout"] if args.heldout else []
         command += ["--headed"] if args.headed else []
-        result = subprocess.run(command, capture_output=True, text=True)
+        if job["harness"] == "pi":
+            with _LOCAL_LOCK:
+                result = subprocess.run(command, capture_output=True, text=True)
+        else:
+            result = subprocess.run(command, capture_output=True, text=True)
         done["n"] += 1
         row = out / f"{tag(job)}.json"
         status = "ok"

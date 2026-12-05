@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -38,6 +39,7 @@ import serve  # noqa: E402
 from check_forms import CHROME  # noqa: E402
 
 PLAYWRIGHT_MCP = BENCH / "agents/node_modules/@playwright/mcp/cli.js"
+PI_BIN = BENCH / "pi/node_modules/.bin/pi"
 PYTHON = BENCH / ".venv/bin/python"
 PACKAGES = ":".join(str(REPO / p) for p in ("packages/formmatic", "packages/fill-tools", "packages/form-memory"))
 
@@ -56,6 +58,7 @@ When you have finished, write ./report.json:
 Then reply DONE."""
 HINTS = {
     "baseline": "The form is already open in the browser. Use the playwright browser tools to work with it.",
+    "unprompted": "The form is already open in the browser. Use the playwright browser tools to work with it.",
     "formmatic": "The form is already open in the browser. Use the playwright browser tools to work with it. The formmatic tools "
                  "(fill_form, answer_fields) are also available and are built for filling forms: try them first. Their record is "
                  "./passport.json, so cite its ids.",
@@ -71,7 +74,7 @@ def free_port() -> int:
 def mcp_servers(arm: str, cdp: int, run_dir: Path, patient: str) -> dict:
     servers = {"playwright": {"command": "node", "args": [str(PLAYWRIGHT_MCP), "--cdp-endpoint", f"http://127.0.0.1:{cdp}",
                                                           "--output-dir", str(run_dir / ".playwright")], "env": {}}}
-    if arm == "formmatic":
+    if arm in ("formmatic", "unprompted"):
         servers["formmatic"] = {"command": str(PYTHON), "args": ["-m", "formmatic", "mcp"], "env": {
             "PYTHONPATH": PACKAGES, "PYTHONDONTWRITEBYTECODE": "1", "FORMMATIC_HOME": str(run_dir / ".formmatic"),
             "FORMMATIC_CDP": f"http://127.0.0.1:{cdp}", "FORMMATIC_RECORD": str(run_dir / "passport.json"),
@@ -163,7 +166,47 @@ def stop_stale_hermes_servers() -> None:
                 pass
 
 
-HARNESSES = {"claude": claude, "codex": codex, "opencode": opencode, "hermes": hermes}
+def pi(model: str, prompt: str, servers: dict, run_dir: Path) -> tuple[list[str], dict]:
+    """Pi coding harness pointed at local Ollama (e.g. ollama/qwen3.8:27b) with throwaway agent dir and direct MCP tools."""
+    provider, sep, model_id = model.partition("/")
+    if not sep:
+        provider, model_id = "ollama", model
+    agent_dir = run_dir / ".pi"
+    agent_dir.mkdir(parents=True)
+    if provider == "ollama":
+        models_cfg = {
+            "providers": {
+                "ollama": {
+                    "baseUrl": os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"),
+                    "api": "openai-completions",
+                    "apiKey": "ollama",
+                    "authHeader": False,
+                    "compat": {"supportsDeveloperRole": False, "maxTokensField": "max_tokens"},
+                    "models": [{
+                        "id": model_id, "name": model_id, "reasoning": True, "input": ["text"],
+                        "contextWindow": 65536, "maxTokens": 8192,
+                        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                    }],
+                }
+            }
+        }
+        (agent_dir / "models.json").write_text(json.dumps(models_cfg, indent=2))
+    else:
+        shutil.copy(BENCH / "pi/models.template.json", agent_dir / "models.json")
+    mcp_cfg = {"mcpServers": {k: {"command": v["command"], "args": v["args"], "env": v["env"], "exposure": "direct"}
+                              for k, v in servers.items()}}
+    (agent_dir / "mcp.json").write_text(json.dumps(mcp_cfg, indent=2))
+    home = agent_dir / "home"
+    home.mkdir()
+    return (
+        [str(PI_BIN), "--mode", "json", "--print", "--session-dir", str(run_dir / ".sessions"),
+         "-nc", "-ns", "--thinking", "low", "--provider", provider, "--model", model_id, prompt],
+        {"HOME": str(home), "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1",
+         "PI_SKIP_VERSION_CHECK": "1", "PI_TELEMETRY": "0"},
+    )
+
+
+HARNESSES = {"claude": claude, "codex": codex, "opencode": opencode, "hermes": hermes, "pi": pi}
 
 
 def usage(harness: str, log: Path, run_dir: Path) -> dict:
@@ -237,6 +280,25 @@ def usage(harness: str, log: Path, run_dir: Path) -> dict:
                 out["tool_calls"] = len(names)
                 out["formmatic_calls"] = sum(str(n).startswith("mcp__formmatic") for n in names)
         out["final"] = log.read_text(errors="replace")[-200:]
+    elif harness == "pi":
+        for e in events:
+            msg = e.get("message") or {}
+            if e.get("type") != "message_end" or msg.get("role") != "assistant":
+                continue
+            u = msg.get("usage") or {}
+            out["model_calls"] += 1
+            out["input"] += u.get("input", 0)
+            out["cached"] += u.get("cacheRead", 0)
+            out["cache_write"] += u.get("cacheWrite", 0)
+            out["output"] += u.get("output", 0)
+            out["reasoning"] += u.get("reasoning", 0)
+            for part in msg.get("content") or []:
+                if part.get("type") == "toolCall":
+                    out["tool_calls"] += 1
+                    name = str(part.get("name", ""))
+                    out["formmatic_calls"] += ("formmatic" in name or name in ("fill_form", "answer_fields", "save_fact"))
+                elif part.get("type") == "text" and part.get("text"):
+                    out["final"] = part["text"][-200:]
     return out
 
 
@@ -290,9 +352,34 @@ def run(args) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     tag = f"{args.harness}.{args.model.replace('/', '_')}.{args.arm}.{form.name}.{args.patient}.r{args.repeat}"
     log, err = out_dir / f"{tag}.jsonl", out_dir / f"{tag}.err"
+    run_log, run_err = run_dir / ".run.jsonl", run_dir / ".run.err"  # results/ is denied inside the sandbox (Node aborts if stdout/stderr live there)
     started = time.time()
+    stop_rec = threading.Event()
+    rec_thread = None
+    if getattr(args, "record_frames", None):
+        frames_dir = Path(args.record_frames)
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        def _record() -> None:
+            idx = 0
+            try:
+                with sync_playwright() as rpw:
+                    rb = rpw.chromium.connect_over_cdp(f"http://127.0.0.1:{cdp}")
+                    try:
+                        while not stop_rec.is_set():
+                            pages = [t for c in rb.contexts for t in c.pages if form.name in t.url]
+                            if pages:
+                                t_ms = int((time.time() - started) * 1000)
+                                pages[-1].screenshot(path=str(frames_dir / f"{idx:05d}_{t_ms:07d}.png"))
+                                idx += 1
+                            stop_rec.wait(0.35)
+                    finally:
+                        rb.close()
+            except Exception:
+                pass
+        rec_thread = threading.Thread(target=_record, daemon=True)
+        rec_thread.start()
     timed_out = False
-    with log.open("w") as o, err.open("w") as e:
+    with run_log.open("w") as o, run_err.open("w") as e:
         proc = subprocess.Popen(["sandbox-exec", "-f", str(run_dir / ".sandbox.sb"), *command], cwd=run_dir, stdout=o, stderr=e,
                                 stdin=subprocess.DEVNULL, env={**os.environ, "PWD": str(run_dir), **env}, start_new_session=True)  # some harnesses take PWD over the real cwd
         try:
@@ -300,7 +387,12 @@ def run(args) -> dict:
         except subprocess.TimeoutExpired:
             timed_out, code = True, None
             os.killpg(proc.pid, 9)
+    shutil.move(run_log, log)
+    shutil.move(run_err, err)
     elapsed = time.time() - started
+    stop_rec.set()
+    if rec_thread is not None:
+        rec_thread.join(timeout=3)
     if args.harness == "codex" and not (run_dir / ".codex/auth.json").is_symlink():  # a refresh replaced the link: keep the new login
         shutil.copy(run_dir / ".codex/auth.json", HOME / ".codex/auth.json")
     with sync_playwright() as pw:
@@ -344,6 +436,7 @@ def main() -> None:
     ap.add_argument("--headed", action="store_true", help="show the browser window")
     ap.add_argument("--memory", help="form-memory database carried into and out of this run (formmatic arm)")
     ap.add_argument("--keep", action="store_true", help="keep the run folder for debugging")
+    ap.add_argument("--record-frames", help="capture timestamped JPEG frames of the live browser into this directory")
     ap.add_argument("--out-dir", default="agents")
     row = run(ap.parse_args())
     show = {k: v for k, v in row.items() if k not in ("rows", "agent_report", "models", "raw")}

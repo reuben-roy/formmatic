@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 
 from fill_tools.apply_form import apply_field, click_next, same
@@ -33,6 +34,19 @@ def _request(field) -> dict:
     return {"label": label, "context": context, "options": field.options, "type": field.type}
 
 
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")
+
+
+def _fact_key(field) -> str:
+    """A clean record key for a field: a common alias when the label is one, else `section.label`."""
+    label = _slug(field.label or field.question)
+    if label in record_file.ALIASES:
+        return label
+    section = _slug(field.section)
+    return f"{section}.{label}" if section and section != label else label
+
+
 class Session:
     def __init__(self, config: Config, page, memory=None):
         self.config, self.page, self.memory = config, page, memory
@@ -45,7 +59,7 @@ class Session:
 
     def _load(self) -> dict:
         fresh = {"url": self.page.url, "started": time.time(), "done": {}, "labels": {}, "pending": {}, "next_id": 1,
-                 "answers": [], "needs_review": [], "blocked": [], "errors": [], "by": {"record": 0, "memory": 0, "agent": 0},
+                 "answers": [], "needs_review": [], "blocked": [], "errors": [], "by": {"record": 0, "memory": 0, "agent": 0, "user": 0},
                  "questions_asked": 0, "steps": 0}
         # A flag on the page itself: a reload or a new tab loses it along with whatever was typed, and the old state with it.
         seen = self.page.evaluate("() => { const seen = !!window.__formmatic; window.__formmatic = true; return seen; }")
@@ -66,9 +80,43 @@ class Session:
 
     # -- the loop ---------------------------------------------------------------------------------------------------
 
+    def _capture_user_answers(self, schema) -> None:
+        """Keep what the person typed into a field that was left for them: save it to their record and memory.
+
+        Only fields held as needs_user_input, or needs_review with no value of ours, are looked at, so nothing formmatic
+        wrote itself is ever mistaken for the person's own answer. Blocked fields and empty values are never captured.
+        """
+        taken = False
+        for field in schema.fields:
+            held = self.state["done"].get(field.key)
+            if not held or held.get("decision") not in ("needs_user_input", "needs_review") or held.get("value") not in (None, "", []):
+                continue
+            value = field.value.strip() if isinstance(field.value, str) else field.value
+            if never_fill(field) or field.type == "repeat" or value in (None, "", [], False):
+                continue
+            label = self.state["labels"].get(field.key) or field.label or field.question
+            try:
+                saved = record_file.set_fact(self.config.record, _fact_key(field), value)
+            except (OSError, ValueError):
+                continue
+            self.passport = Passport(record_file.load(self.config.record))
+            request = _request(field)
+            if self.memory is not None:
+                self.memory.remember(self.config.profile, [{**request, "value": value, "evidence": [saved["cite"]]}],
+                                     record=self.passport.data, source="user")
+            self.state["done"][field.key] = {"decision": "fill", "value": value, "evidence": [saved["cite"]], "source": "user", "request": request}
+            self.state["needs_review"] = [r for r in self.state["needs_review"] if r.get("label") != label]
+            self.state["answers"].append({"label": label, "value": value, "evidence_fact_ids": [saved["cite"]], "source": "user"})
+            self.state["by"]["user"] = self.state["by"].get("user", 0) + 1
+            taken = True
+        if taken:
+            self._save()
+
     def read(self) -> dict:
+        self.state["by"].setdefault("user", 0)
         for _ in range(30):
             schema = inspect_form(self.page)
+            self._capture_user_answers(schema)
             fields = {f.key: f for f in schema.fields}
             pending = [k for k in self.state["pending"] if k in fields]
             new = [f for f in schema.fields if f.key not in self.state["done"] and f.key not in self.state["pending"]]

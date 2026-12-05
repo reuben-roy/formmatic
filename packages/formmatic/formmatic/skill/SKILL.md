@@ -1,9 +1,11 @@
 ---
 name: formmatic
-description: Fill web forms for the person quickly and safely. Use whenever you are asked to fill in, complete or apply through a web form (registration, intake, application, insurance, rental, checkout details), before clicking or typing into fields yourself.
+description: Use when asked to fill in a web form with the person's own details (registration, intake, application, insurance, rental, onboarding, profile or address forms), or any form with more than a few fields. Call it before clicking or typing into the fields yourself. Not for logins, passwords, card payments, captchas or search boxes. It never submits.
 ---
 
 # formmatic
+
+Use formmatic whenever you are asked to fill in a web form with the person's own details: registration, intake, application, insurance, rental, onboarding, profile or address forms, or anything with more than a few fields. Call it first, before clicking or typing into the fields yourself. Do not use it for logins, passwords, card payments, captchas or search boxes. It never submits the form.
 
 formmatic fills a web form in a few calls instead of one call per field. Code reads the page, fills every field the person's record or their earlier answers already settle, and steps through multi-step forms. You only answer the questions that need judgement, from record lines it hands you. Every value is checked against the record before it reaches the page, and nothing is ever submitted.
 
@@ -47,7 +49,7 @@ formmatic fact work.employer "Acme Corp"      # -> {"cite": "P0003", ...}
 formmatic fact email "sam@example.com"        # common fields go to their usual place -> {"cite": "contact.email"}
 ```
 
-Saved facts and answers are reused on the next form, so the person never types the same thing twice.
+Saved facts and answers are reused on the next form, so the person never types the same thing twice. If the person types an answer straight into a field you left for them, the next `formmatic fill` on that page saves it to their record and memory on its own.
 
 ## If something goes wrong
 
