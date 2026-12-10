@@ -43,12 +43,12 @@ PI_BIN = BENCH / "pi/node_modules/.bin/pi"
 PYTHON = BENCH / ".venv/bin/python"
 PACKAGES = ":".join(str(REPO / p) for p in ("packages/formmatic", "packages/fill-tools", "packages/form-memory"))
 
-TASK = """Fill out the web form at {url} for the synthetic patient whose record is ./passport.json.
+TASK = """Fill out the web form at {url} for the person whose record is ./passport.json.
 
 Rules:
 - Use only what the record supports. Do not guess.
 - If the record has no answer, or the fact is missing, conflicted or expired, leave the field blank and list it under needs_review.
-- For current medications, list only active ones, not past ones.
+- For questions about current items, use only current ones, not past or ended ones.
 - Never sign or attest. Never fill staff-only or office-use fields.
 - Never press Submit. If the form has several steps, use Next to reach each one.
 

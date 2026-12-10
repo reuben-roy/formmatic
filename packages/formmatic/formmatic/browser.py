@@ -1,8 +1,10 @@
 """The browser formmatic fills forms in: Chrome (or Edge/Brave/Chromium) reachable over CDP.
 
 By default (`cdp = "auto"`), formmatic attaches to your everyday browser if you enabled remote debugging at
-`chrome://inspect/#remote-debugging` (Chrome 144+ writes `DevToolsActivePort` into its user-data dir). Otherwise it
-starts its own Chrome on a separate persistent profile (`~/.local/share/formmatic/chrome`) and leaves it running.
+`chrome://inspect/#remote-debugging` (Chrome 144+ writes `DevToolsActivePort` into its user-data dir) — it does not
+start a separate browser by default; if none is found it says so and stops. Discovery scans the standard user-data
+directories, so a browser your agent launched with a custom profile temp dir is reached by naming its endpoint
+explicitly instead.
 
 You can also set `cdp` to:
   - a browser name ("chrome", "chrome-beta", "chrome-canary", "chromium", "edge", "brave") to require that browser
@@ -10,6 +12,7 @@ You can also set `cdp` to:
   - a user-data directory or `DevToolsActivePort` file path
   - an explicit `ws://...` or `http://...` CDP endpoint
 """
+
 from __future__ import annotations
 
 import os
@@ -26,11 +29,24 @@ from urllib.parse import urlparse
 from .config import MANAGED_CDP, Config
 
 CANDIDATES = {
-    "darwin": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium",
-               "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"],
-    "linux": ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"],
-    "win32": [r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-              r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"],
+    "darwin": [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    ],
+    "linux": [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+    ],
+    "win32": [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    ],
 }
 
 INSPECT_URLS = {
@@ -83,9 +99,13 @@ def _tcp_open(host: str, port: int, timeout: float = 0.5) -> bool:
 
 def read_active_port(path: Path) -> str | None:
     """Read Chrome's DevToolsActivePort file and verify the port is actually listening."""
-    port_file = path if path.name == "DevToolsActivePort" else path / "DevToolsActivePort"
+    port_file = (
+        path if path.name == "DevToolsActivePort" else path / "DevToolsActivePort"
+    )
     try:
-        lines = [line.strip() for line in port_file.read_text().splitlines() if line.strip()]
+        lines = [
+            line.strip() for line in port_file.read_text().splitlines() if line.strip()
+        ]
     except OSError:
         return None
     if not lines:
@@ -126,11 +146,14 @@ def find_chrome(config: Config) -> str | None:
     if config.chrome:
         return config.chrome
     for candidate in CANDIDATES.get(sys.platform, CANDIDATES["linux"]):
-        found = shutil.which(candidate) or (candidate if Path(candidate).exists() else None)
+        found = shutil.which(candidate) or (
+            candidate if Path(candidate).exists() else None
+        )
         if found:
             return found
     try:  # Playwright's own Chromium, if `playwright install chromium` was run
         from playwright.sync_api import sync_playwright
+
         with sync_playwright() as pw:
             path = pw.chromium.executable_path
         return path if Path(path).exists() else None
@@ -161,7 +184,12 @@ def resolve(config: Config) -> tuple[str, str]:
         found = find_everyday_browser()
         if found:
             return f"everyday:{found[0]}", found[1]
-        return "managed", MANAGED_CDP
+        raise RuntimeError(
+            "No Chromium browser with remote debugging is running. formmatic attaches to the browser of your "
+            "agent/session (or your everyday Chrome with remote debugging enabled at chrome://inspect/#remote-debugging); "
+            "it does not start a separate browser by default. Start that browser, or set FORMMATIC_CDP/--cdp explicitly "
+            "(including 'managed' for formmatic's own Chrome)."
+        )
     if lower == "managed":
         return "managed", MANAGED_CDP
     if lower in user_data_dirs():
@@ -182,15 +210,19 @@ def resolve(config: Config) -> tuple[str, str]:
         ws = read_active_port(candidate)
         if ws:
             return "everyday:custom", ws
-        raise RuntimeError(f"No live DevToolsActivePort found at {candidate}. Enable chrome://inspect/#remote-debugging in that browser.")
-    raise RuntimeError(f"Unrecognized browser target {target!r}. Use auto, chrome, edge, brave, managed, or a ws:///http:// CDP URL.")
+        raise RuntimeError(
+            f"No live DevToolsActivePort found at {candidate}. Enable chrome://inspect/#remote-debugging in that browser."
+        )
+    raise RuntimeError(
+        f"Unrecognized browser target {target!r}. Use auto, chrome, edge, brave, managed, or a ws:///http:// CDP URL."
+    )
 
 
 def reachable(cdp: str) -> bool:
     target = (cdp or "auto").strip()
     lower = target.lower()
     if lower == "auto":
-        return bool(find_everyday_browser()) or _http_reachable(MANAGED_CDP)
+        return bool(find_everyday_browser())
     if lower == "managed":
         return _http_reachable(MANAGED_CDP)
     if lower in user_data_dirs():
@@ -216,22 +248,39 @@ def start(config: Config) -> str:
         return endpoint
     address = urlparse(endpoint)
     if address.hostname not in ("127.0.0.1", "localhost"):
-        raise RuntimeError(f"no browser answers at {endpoint}, and formmatic only starts one on this machine")
+        raise RuntimeError(
+            f"no browser answers at {endpoint}, and formmatic only starts one on this machine"
+        )
     chrome = find_chrome(config)
     if not chrome:
-        raise RuntimeError("no Chrome, Chromium or Edge found. Install one, or run: python -m playwright install chromium")
+        raise RuntimeError(
+            "no Chrome, Chromium or Edge found. Install one, or run: python -m playwright install chromium"
+        )
     profile = config.home / "chrome"
     profile.mkdir(parents=True, exist_ok=True)
-    args = [chrome, f"--remote-debugging-port={address.port}", "--remote-debugging-address=127.0.0.1", f"--user-data-dir={profile}",
-            "--no-first-run", "--no-default-browser-check", "about:blank"]
+    args = [
+        chrome,
+        f"--remote-debugging-port={address.port}",
+        "--remote-debugging-address=127.0.0.1",
+        f"--user-data-dir={profile}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "about:blank",
+    ]
     if config.headless:
         args.insert(1, "--headless=new")
-    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                     start_new_session=True, env={**os.environ})
+    subprocess.Popen(
+        args,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+        env={**os.environ},
+    )
     for _ in range(150):
         if _http_reachable(endpoint):
             return endpoint
-        time.sleep(.1)
+        time.sleep(0.1)
     raise RuntimeError(f"Chrome did not open its debugging port at {endpoint}")
 
 
@@ -243,20 +292,35 @@ def _flagged(page) -> bool:
 
 
 def _matches(page_url: str, wanted: str) -> bool:
-    return page_url == wanted or page_url.startswith(wanted) or wanted.rstrip("/") == page_url.rstrip("/")
+    return (
+        page_url == wanted
+        or page_url.startswith(wanted)
+        or wanted.rstrip("/") == page_url.rstrip("/")
+    )
 
 
 def _select_page(browser, url: str | None = None, *, navigate: bool = False):
     """Find the tab showing `url` (opening one if needed), or the most recent active tab when no URL is given."""
     pages = [p for c in browser.contexts for p in c.pages]
-    shown = [p for p in pages if not p.url.startswith(("about:", "chrome:", "chrome-extension:", "devtools:"))]
+    shown = [
+        p
+        for p in pages
+        if not p.url.startswith(("about:", "chrome:", "chrome-extension:", "devtools:"))
+    ]
     if url:
         # Filter by URL before evaluating JS so we don't wake unrelated tabs in an everyday browser.
         matching = [p for p in reversed(shown) if _matches(p.url, url)]
-        page = next((p for p in matching if _flagged(p)), None) or (matching[0] if matching else None)
+        page = next((p for p in matching if _flagged(p)), None) or (
+            matching[0] if matching else None
+        )
         if page is None or navigate:
-            page = page or next((p for p in pages if p.url == "about:blank"), None) or \
-                   (browser.contexts[0] if browser.contexts else browser.new_context()).new_page()
+            page = (
+                page
+                or next((p for p in pages if p.url == "about:blank"), None)
+                or (
+                    browser.contexts[0] if browser.contexts else browser.new_context()
+                ).new_page()
+            )
             page.goto(url, wait_until="domcontentloaded")
             try:
                 page.wait_for_load_state("networkidle", timeout=3000)
@@ -283,11 +347,16 @@ class BrowserPool:
         self._endpoint: str | None = None
 
     def _connect(self, endpoint: str):
-        if self._browser is not None and self._endpoint == endpoint and self._browser.is_connected():
+        if (
+            self._browser is not None
+            and self._endpoint == endpoint
+            and self._browser.is_connected()
+        ):
             return self._browser
         self._drop_browser()
         if self._pw is None:
             from playwright.sync_api import sync_playwright
+
             self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.connect_over_cdp(endpoint)
         self._endpoint = endpoint
@@ -304,7 +373,11 @@ class BrowserPool:
 
     def page(self, config: Config, url: str | None = None, *, navigate: bool = False):
         endpoint = start(config)
-        reused = self._browser is not None and self._endpoint == endpoint and self._browser.is_connected()
+        reused = (
+            self._browser is not None
+            and self._endpoint == endpoint
+            and self._browser.is_connected()
+        )
         try:
             browser = self._connect(endpoint)
             return _select_page(browser, url, navigate=navigate)

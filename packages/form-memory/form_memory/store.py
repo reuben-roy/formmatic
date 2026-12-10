@@ -2,8 +2,8 @@
 
     memory = FormMemory("memory.db")
     memory.remember("me", [{"label": "Date of birth", "context": "About you", "value": "1994-12-18",
-                            "evidence": ["demographics.date_of_birth"]}], record=passport)
-    memory.recall("me", [{"label": "Birthdate", "context": "Patient", "options": []}], record=passport)
+                            "evidence": ["demographics.date_of_birth"]}], record=record)
+    memory.recall("me", [{"label": "Birthdate", "context": "About you", "options": []}], record=record)
 
 Recall never guesses. A hit needs a matching question, agreement on every word that changes who or when the question
 is about, a value that fits the new field's options, and, when a record is given, citations that still say the same

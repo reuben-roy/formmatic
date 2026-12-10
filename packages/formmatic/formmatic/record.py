@@ -1,6 +1,6 @@
 """The person's record: the facts every answer must cite. A JSON file the person owns, readable only by them.
 
-Shape (the same as the benchmark's patient passports, so one validator serves both):
+Shape:
   {"demographics": {"given_name": ..., "family_name": ..., "date_of_birth": "YYYY-MM-DD", ...},
    "contact": {"email": ..., "phone": ..., "address": {"line": [...], "city": ..., "state": ..., "postal_code": ..., "country": ...}},
    "facts": [{"id": "P0001", "fact_key": "work.employer", "status": "known", "value": "Acme"}, ...]}

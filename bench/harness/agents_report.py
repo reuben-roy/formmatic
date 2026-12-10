@@ -17,9 +17,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit import audit  # noqa: E402
+from forms import all_forms  # noqa: E402
 
 BENCH = Path(__file__).resolve().parents[1]
 PRICES = json.loads((BENCH / "agents/prices.json").read_text())["models"]
+TRACKS = {name: form.track for name, form in all_forms().items()}
 
 
 def cost(row: dict) -> tuple[float | None, bool]:
@@ -90,6 +92,23 @@ def main() -> None:
             line["speedup"] = round(b["seconds"] / f["seconds"], 2) if f["seconds"] else None
             line["cost_ratio"] = round(b["cost_usd"] / f["cost_usd"], 2) if b["cost_usd"] and f["cost_usd"] else None
             line["token_ratio"] = round(b["tokens"] / f["tokens"], 2) if f["tokens"] else None
+            line["by_track"] = {}
+            for track in ("general", "medical"):
+                t_items = [i for i in items if TRACKS.get(i["baseline"]["form"]) == track]
+                if not t_items:
+                    continue
+                line["by_track"][track] = {
+                    "pairs": len(t_items),
+                    **{
+                        arm_key: {
+                            "correct": sum(i[arm_key]["correct"] for i in t_items),
+                            "fields": sum(i[arm_key]["fields"] for i in t_items),
+                            "wrong": sum(i[arm_key]["wrong"] for i in t_items),
+                            "fabricated": sum(i[arm_key]["fabricated"] for i in t_items),
+                        }
+                        for arm_key in ("baseline", cmp_arm)
+                    },
+                }
             summary.append(line)
     (folder / "summary.json").write_text(json.dumps({"cost_basis": "api_list_prices_usd", "groups": summary, "voided": [{k: r.get(k) for k in ("harness", "model", "arm", "form", "patient", "audit")} for r in voided], "failed": [{k: r.get(k) for k in ("harness", "model", "arm", "form", "patient", "failure")} for r in failed]}, indent=1))
     print("Cost basis: API list prices (USD); local Ollama models reported at $0.00 (compare time & tokens).")
@@ -106,6 +125,9 @@ def main() -> None:
             print(f"{s['harness']:9} {s['model']:40} {s['pairs']:>3}  {b['seconds']:>7.1f}→{f['seconds']:<7.1f} {s['speedup'] or 0:>5}  "
                   f"{cost_str}  {s['token_ratio'] or 0:>8}  "
                   f"{b['correct']:>3}/{b['fields']:<3} {f['correct']:>3}/{f['fields']:<3}  {b['wrong']}/{b['fabricated']}, {f['wrong']}/{f['fabricated']}{adopt}")
+            for track, td in s.get("by_track", {}).items():
+                tb, tf = td["baseline"], td[cmp_arm]
+                print(f"  [{track:7}] n={td['pairs']:<2}  correct {tb['correct']}/{tb['fields']} -> {tf['correct']}/{tf['fields']}  wrong/fab {tb['wrong']}/{tb['fabricated']}, {tf['wrong']}/{tf['fabricated']}")
     if voided:
         print(f"\n{len(voided)} voided runs (the audit found a reach for private data, or no transcript to check):")
         for r in voided:

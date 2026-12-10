@@ -20,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parent / "results/pilot"
-FORMS = ["primary_care_registration", "urgent_care_history", "insurance_update"]
+FORMS = ["primary_care_registration", "urgent_care_history", "insurance_update", "rental_application"]
 PATIENTS = ["SYN-00015", "SYN-00037"]
 
 

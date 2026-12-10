@@ -112,5 +112,6 @@ def setup(harnesses: list[str], *, data_dir: str | None = None, profile: str | N
     return {"data": str(home()), "memory_db": config.memory_db, "record": config.record, "profile": config.profile,
             "browser": config.cdp, "harnesses": results,
             "next": "Fill the record with the person's details (formmatic fact KEY VALUE, or the save_fact tool). "
-                    "To fill forms in your everyday Chrome (with existing logins), enable chrome://inspect/#remote-debugging. "
+                    "formmatic works inside your agent's browser: enable remote debugging once in that Chromium browser "
+                    "(for everyday Chrome: chrome://inspect/#remote-debugging). Chrome on macOS is the best-supported browser. "
                     "The MCP tools appear in the harness's next session; until then the same steps work as formmatic commands."}

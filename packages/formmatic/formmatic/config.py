@@ -5,7 +5,7 @@ Everything lives in one data folder (default ~/.local/share/formmatic, or $FORMM
   memory.db     remembered answers (SQLite, owner-only)
   record.json   the person's record: the facts answers are checked against
   sessions/     the state of each form being filled, so separate calls can continue it
-  chrome/       the browser profile formmatic's own Chrome uses
+  chrome/       the browser profile used only when a managed browser is explicitly requested
 
 Each setting can be overridden with an environment variable, which is how a harness or a benchmark run points one
 process somewhere else without touching the saved choices.

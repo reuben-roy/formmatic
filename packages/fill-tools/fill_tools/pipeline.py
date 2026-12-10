@@ -1,8 +1,14 @@
 """The full harness: inspect, map, validate, apply, verify. It repeats until no new field appears and no step remains.
 
-With a form memory, fields this person answered before skip the model but not the validator, and every answer that
+With a form memory, fields this person answered before skip the mapper but not the validator, and every answer that
 reads back from the page is remembered for the next form.
+
+The mapper is injected by the caller: any callable ``mapper(fields, record)``
+returning ``{field_key: answer}``. formmatic itself ships no model client; a
+host (its own agent, a benchmark runner) supplies one. A mapper may expose a
+``usage`` object with a ``row()`` method, whose numbers are merged into the report.
 """
+
 from __future__ import annotations
 
 import time
@@ -11,26 +17,49 @@ from collections import Counter
 from .apply_form import apply_field, click_next, same
 from .direct import answer_from_record
 from .inspect_form import inspect_form
-from .map_fields import Usage, map_fields
-from .passport import Passport
-from .validate import never_fill, validate
+from .record import Record
+from .validate import validate
+
+_USAGE_KEYS = (
+    "model_calls",
+    "input",
+    "cached",
+    "output",
+    "cost_usd",
+    "failed_calls",
+    "model_seconds",
+)
 
 
 def _request(field) -> dict:
     label = field.label or field.question
-    context = " / ".join(p for p in (field.section, field.question, field.group) if p and p != label)
-    return {"label": label, "context": context, "options": field.options, "type": field.type}
+    context = " / ".join(
+        p for p in (field.section, field.question, field.group) if p and p != label
+    )
+    return {
+        "label": label,
+        "context": context,
+        "options": field.options,
+        "type": field.type,
+    }
 
 
-def fill_form(page, passport: Passport, model: str, prices: dict, *, max_rounds: int = 25, memory=None, profile: str = "default",
-              direct: bool = True) -> dict:
-    usage = Usage(prices)
+def fill_form(
+    page,
+    record: Record,
+    *,
+    mapper=None,
+    max_rounds: int = 25,
+    memory=None,
+    profile: str = "default",
+    direct: bool = True,
+) -> dict:
     direct_keys: set[str] = set()
     done: dict[str, dict] = {}
     labels: dict[str, str] = {}
     fields: dict[str, object] = {}
     recalled: dict[str, str] = {}
-    answers, review, blocked, errors = [], [], [], []
+    answers, review, errors = [], [], []
     started = time.perf_counter()
     for _ in range(max_rounds):
         schema = inspect_form(page)
@@ -40,7 +69,9 @@ def fill_form(page, passport: Passport, model: str, prices: dict, *, max_rounds:
                 break
             click_next(page)
             after = inspect_form(page)
-            if after.alert or {f.key for f in after.fields} == {f.key for f in schema.fields}:
+            if after.alert or {f.key for f in after.fields} == {
+                f.key for f in schema.fields
+            }:
                 errors.append(after.alert or "Next did not advance")
                 break
             continue
@@ -48,51 +79,112 @@ def fill_form(page, passport: Passport, model: str, prices: dict, *, max_rounds:
             labels[field.key] = field.label or field.question
             fields[field.key] = field
             done[field.key] = {}
-        guarded = [f for f in new if never_fill(f)]
-        blocked += [{"label": labels[f.key], "reason": "must be completed by a person"} for f in guarded]
-        ask = [f for f in new if not never_fill(f)]
+        ask = new
         plan = {}
-        if direct:  # a record field code can read needs neither memory nor the model; one the validator rejects goes on to them
+        if direct:  # a record field code can read needs neither memory nor the mapper; one the validator rejects goes on to them
             for field in ask:
-                answer = answer_from_record(field, passport)
-                if answer and validate(field, answer, passport)["decision"] == "fill":
+                answer = answer_from_record(field, record)
+                if answer and validate(field, answer, record)["decision"] == "fill":
                     plan[field.key] = answer
                     direct_keys.add(field.key)
         if memory is not None and ask:
             pending = [f for f in ask if f.key not in plan]
-            for field, hit in zip(pending, memory.recall(profile, [_request(f) for f in pending], record=passport.data) if pending else []):
+            for field, hit in zip(
+                pending,
+                memory.recall(
+                    profile, [_request(f) for f in pending], record=record.data
+                )
+                if pending
+                else [],
+            ):
                 if hit["status"] == "hit":
-                    why = "remembered" if hit["decision"] == "fill" else "the record was checked on an earlier form and has no answer"
-                    plan[field.key] = {"decision": hit["decision"], "value": hit["value"], "evidence_fact_ids": hit["evidence"],
-                                       "reason": f"{why} ({hit['match']} match)"}
+                    why = (
+                        "remembered"
+                        if hit["decision"] == "fill"
+                        else "the record was checked on an earlier form and has no answer"
+                    )
+                    plan[field.key] = {
+                        "decision": hit["decision"],
+                        "value": hit["value"],
+                        "evidence_fact_ids": hit["evidence"],
+                        "reason": f"{why} ({hit['match']} match)",
+                    }
                     recalled[field.key] = hit["match"]
         unknown = [f for f in ask if f.key not in plan]
-        if unknown:
-            plan.update(map_fields(unknown, passport, model, usage))
-        for field in ask:  # in page order, because an answer here may reveal the next question
-            checked = validate(field, plan.get(field.key), passport)
+        if unknown and mapper is not None:
+            plan.update(mapper(unknown, record))
+        for (
+            field
+        ) in ask:  # in page order, because an answer here may reveal the next question
+            checked = validate(field, plan.get(field.key), record)
             done[field.key] = checked
             if checked["decision"] != "fill":
-                review.append({"label": labels[field.key], "decision": checked["decision"], "reason": checked["reason"]})
+                review.append(
+                    {
+                        "label": labels[field.key],
+                        "decision": checked["decision"],
+                        "reason": checked["reason"],
+                    }
+                )
                 continue
             try:
                 apply_field(page, field, checked["value"])
             except Exception as error:
-                errors.append(f"{labels[field.key]}: {str(error).splitlines()[0][:160]}")
-                review.append({"label": labels[field.key], "decision": "needs_review", "reason": "could not be applied to the form"})
+                errors.append(
+                    f"{labels[field.key]}: {str(error).splitlines()[0][:160]}"
+                )
+                review.append(
+                    {
+                        "label": labels[field.key],
+                        "decision": "needs_review",
+                        "reason": "could not be applied to the form",
+                    }
+                )
                 done[field.key] = {**checked, "decision": "needs_review"}
                 continue
-            answers.append({"label": labels[field.key], "value": checked["value"], "evidence_fact_ids": checked["evidence"]})
+            answers.append(
+                {
+                    "label": labels[field.key],
+                    "value": checked["value"],
+                    "evidence_fact_ids": checked["evidence"],
+                }
+            )
     final = {f.key: f for f in inspect_form(page).fields}
-    unconfirmed = [k for k, c in done.items() if c.get("decision") == "fill" and k in final and not same(final[k], c["value"], final[k].value)]
-    report = {"answers": answers, "needs_review": review, "blocked": blocked, "unconfirmed": [labels[k] for k in unconfirmed], "errors": errors,
-              "seconds": round(time.perf_counter() - started, 2), "direct": len(direct_keys), **usage.row()}
+    unconfirmed = [
+        k
+        for k, c in done.items()
+        if c.get("decision") == "fill"
+        and k in final
+        and not same(final[k], c["value"], final[k].value)
+    ]
+    usage_row = {key: 0 for key in _USAGE_KEYS}
+    usage = getattr(mapper, "usage", None)
+    if usage is not None and hasattr(usage, "row"):
+        usage_row.update(usage.row())
+    report = {
+        "answers": answers,
+        "needs_review": review,
+        "blocked": [],
+        "unconfirmed": [labels[k] for k in unconfirmed],
+        "errors": errors,
+        "seconds": round(time.perf_counter() - started, 2),
+        "direct": len(direct_keys),
+        **usage_row,
+    }
     if memory is not None:
-        report["memory"] = _remember(memory, profile, passport, fields, done, recalled, set(unconfirmed) | direct_keys)
+        report["memory"] = _remember(
+            memory,
+            profile,
+            record,
+            fields,
+            done,
+            recalled,
+            set(unconfirmed) | direct_keys,
+        )
     return report
 
 
-def _remember(memory, profile, passport, fields, done, recalled, skip) -> dict:
+def _remember(memory, profile, record, fields, done, recalled, skip) -> dict:
     """Keep what was entered without error and not contradicted by the final read (earlier wizard steps cannot be
     re-read), and what the record was checked for and lacks. Everything else is worked out again next time.
     Answers code read straight from the record are left out too: the record already holds them."""
@@ -101,9 +193,27 @@ def _remember(memory, profile, passport, fields, done, recalled, skip) -> dict:
         if key in recalled or key in skip:
             continue
         if checked.get("decision") == "fill":
-            keep.append({**_request(fields[key]), "value": checked["value"], "evidence": checked["evidence"]})
+            keep.append(
+                {
+                    **_request(fields[key]),
+                    "value": checked["value"],
+                    "evidence": checked["evidence"],
+                }
+            )
         elif checked.get("decision") == "needs_user_input":
             keep.append({**_request(fields[key]), "decision": "needs_user_input"})
-    stored = memory.remember(profile, keep, record=passport.data, source="model")
-    return {"hits": len(recalled), "by_match": dict(Counter(recalled.values())), "stored": stored["stored"], "skipped": len(stored["skipped"]),
-            "recalled": [{"label": fields[k].label or fields[k].question, "match": m, "decision": done[k].get("decision")} for k, m in recalled.items()]}
+    stored = memory.remember(profile, keep, record=record.data, source="model")
+    return {
+        "hits": len(recalled),
+        "by_match": dict(Counter(recalled.values())),
+        "stored": stored["stored"],
+        "skipped": len(stored["skipped"]),
+        "recalled": [
+            {
+                "label": fields[k].label or fields[k].question,
+                "match": m,
+                "decision": done[k].get("decision"),
+            }
+            for k, m in recalled.items()
+        ],
+    }

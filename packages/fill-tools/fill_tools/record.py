@@ -1,0 +1,249 @@
+"""A person's record as citable facts, and the subset a set of questions needs.
+
+The record is any JSON object. Top-level sections (``demographics``, ``contact``,
+or anything else with the same shape) are flattened into dotted paths. A ``facts``
+list of ``{id, fact_key, status, value}`` entries is optional; when present its
+entries are cited by id.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+# Keyword hints for common question wordings. These are only hints: a fact is also
+# surfaced whenever its key (or the keys of a dict value) share a word with the
+# question, so arbitrary fact keys (loan.*, pet.*, travel.*) are never starved.
+ROUTES = [
+    (r"medic|medicine|drug|prescri|regimen|pills?\b", ["medication.active"]),
+    (
+        r"(medic|medicine|drug).*(past|stopped|previous|former|ever)",
+        ["medication.past"],
+    ),
+    (r"allerg|reaction", ["allergy."]),
+    (
+        r"diabet|blood pressure|hypertens|asthma|heart|cardiac|coronary|cancer|malignan|kidney|renal|depress|anxiety|stroke|cva|copd|emphysema|bronchitis|arthritis|obes|problem|diagnos|condition|told you have|medical history",
+        ["condition."],
+    ),
+    (r"vaccin|immuni|flu\b|influenza|covid|\bshot\b", ["immunization."]),
+    (
+        r"height|weight|stature|\bmass\b|\bbmi\b|body mass|pulse|heart rate|blood pressure|systolic|diastolic",
+        ["vitals."],
+    ),
+    (
+        r"insur|health plan|payer|carrier|member|policy|group|subscriber|coverage|id number on card",
+        ["insurance."],
+    ),
+    (
+        r"emergency|next of kin|notify|relationship|relation\b|their phone|their relat|call in an",
+        ["emergency_contact"],
+    ),
+    (r"e-?mail|phone|cell\b|telephone|mobile", ["contact."]),
+    (r"pharmac|prescriptions", ["care_team.pharmacy"]),
+    (r"doctor|physician|\bpcp\b|provider", ["care_team.pcp"]),
+    (r"smok|tobacco|cigarette", ["social.smoking_status"]),
+    (r"alcohol|drink", ["social.alcohol_use"]),
+    (r"exercise", ["social.exercise"]),
+    (r"occupation|employ|job|work|trade", ["social.occupation", "social.employer"]),
+    (r"pregnan", ["pregnancy."]),
+    (r"surg|operation", ["surgical_history"]),
+    (r"directive", ["advance_directive"]),
+    (r"family|relative|parent", ["family_history"]),
+    (r"landlord|rent", ["housing."]),
+    (r"income|salary|earn", ["finance."]),
+    (r"vehicle|car\b|plate|model|make|manufacturer", ["vehicle"]),
+    (r"school|college|education|graduat|completed", ["education."]),
+]
+# Historical entries are held back from general (unrouted/token) matches; a routed
+# question that asks for them explicitly still gets them.
+HISTORY = ("medication.past", "condition.resolved", "immunization.")
+DROP = {
+    "code",
+    "reactions",
+    "criticality",
+    "observed_at",
+    "authored_on",
+    "as_needed",
+    "dose_quantity",
+    "as_of",
+}
+_IDENTITY = re.compile(
+    r"name|birth|born|\bage\b|sex|gender|marital|relationship status|race|ethnic|hispanic|language|ssn|social security|address|street|city|town|state|zip|postal|phone|cell|telephone|email|e-mail|mobile|country",
+    re.I,
+)
+_STOP = {
+    "a",
+    "an",
+    "the",
+    "of",
+    "for",
+    "your",
+    "you",
+    "is",
+    "are",
+    "have",
+    "has",
+    "do",
+    "does",
+    "any",
+    "current",
+    "currently",
+    "please",
+    "enter",
+    "list",
+    "what",
+    "which",
+    "or",
+    "and",
+}
+
+
+_SECRET_WORDS = {"pin", "password", "passcode", "cvv", "cvc", "secret", "routing"}
+_GENERIC_VALUE_KEYS = {
+    "name",
+    "phone",
+    "email",
+    "address",
+    "date",
+    "number",
+    "id",
+    "status",
+    "type",
+    "note",
+    "notes",
+    "value",
+}
+
+
+def _is_secret(words: set[str]) -> bool:
+    return bool(
+        words & _SECRET_WORDS
+        or {"bank", "account"} <= words
+        or {"credit", "card"} <= words
+        or {"debit", "card"} <= words
+    )
+
+
+def compact(value):
+    if isinstance(value, dict):
+        return {
+            k: v for k, v in value.items() if k not in DROP and v not in (None, [], "")
+        }
+    return value
+
+
+def _words(text: str) -> set[str]:
+    words = set()
+    for word in re.findall(r"[a-z0-9]+", text.lower()):
+        if word in _STOP:
+            continue
+        words.add(word[:-1] if len(word) > 3 and word.endswith("s") else word)
+    return words
+
+
+class Record:
+    def __init__(self, data: dict):
+        data = dict(data) if isinstance(data, dict) else {}
+        facts = data.get("facts")
+        data["facts"] = (
+            [f for f in facts if isinstance(f, dict) and f.get("fact_key")]
+            if isinstance(facts, list)
+            else []
+        )
+        self.data = data
+        self.base = {}
+        for section, value in data.items():
+            # Benchmark bookkeeping markers are not facts about the person.
+            if section in ("facts", "synthetic_id", "is_synthetic"):
+                continue
+            self._flatten(section, value)
+        self.facts = {f["id"]: f for f in data["facts"] if "id" in f}
+
+    def _flatten(self, prefix: str, value) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                self._flatten(f"{prefix}.{key}", item)
+        elif isinstance(value, list):
+            if all(not isinstance(item, (dict, list)) for item in value):
+                if value:
+                    self.base[prefix] = ", ".join(map(str, value))
+            else:
+                for i, item in enumerate(value):
+                    self._flatten(f"{prefix}.{i}", item)
+        elif value not in (None, ""):
+            self.base[prefix] = value
+
+    def retrieve(self, questions: list[str]) -> str:
+        """The record lines for these questions. A question no route recognises gets every current fact."""
+        keys, unrouted, wanted_words = set(), False, set()
+        for question in questions:
+            hits = [
+                route for pattern, route in ROUTES if re.search(pattern, question, re.I)
+            ]
+            keys.update(k for route in hits for k in route)
+            wanted_words |= _words(question)
+            unrouted = unrouted or not (hits or _IDENTITY.search(question))
+        lines = []
+        for path, value in self.base.items():
+            words = _words(path.replace(".", " "))
+            # Secrets never ride along to a model or agent prompt; code reads those fields itself.
+            if _is_secret(words):
+                continue
+            if _IDENTITY.search(path) or wanted_words & words or unrouted:
+                lines.append(f"{path} = {value}")
+        for fact in self.data.get("facts") or []:
+            key = fact["fact_key"]
+            key_words = _words(key)
+            if _is_secret(key_words):
+                continue
+            routed = key.startswith(tuple(keys)) if keys else False
+            value_words = _fact_words(fact) - key_words - _GENERIC_VALUE_KEYS
+            # Generic value keys (name, phone, date) are too common to match on alone; require a key hit or >=2 non-generic tokens.
+            token_hit = (
+                bool(wanted_words & key_words) or len(wanted_words & value_words) >= 2
+            )
+            historical = key.startswith(HISTORY) and not routed
+            if historical:
+                continue
+            if routed or token_hit or unrouted:
+                dates = "".join(
+                    f" {name}={fact[name]}"
+                    for name in ("valid_until",)
+                    if fact.get(name)
+                )
+                status = fact.get("status", "known")
+                fid = fact.get("id", key)
+                lines.append(
+                    f"{fid} {key} [{status}]{dates} {json.dumps(compact(fact.get('value')), default=str)}"
+                )
+        return "\n".join(lines)
+
+    def cited(self, ref: str) -> tuple[str, str] | None:
+        """(status, text) for a citation, or None if it does not exist."""
+        ref = str(ref).strip()
+        if ref in self.facts:
+            fact = self.facts[ref]
+            if _is_secret(_words(fact["fact_key"])):
+                return None
+            return fact.get("status", "known"), json.dumps(
+                fact.get("value"), default=str
+            )
+        matches = [
+            str(v)
+            for path, v in self.base.items()
+            if not _is_secret(_words(path.replace(".", " ")))
+            and (path == ref or path.startswith(f"{ref}."))
+        ]
+        return ("known", " ".join(matches)) if matches else None
+
+
+def _fact_words(fact: dict) -> set[str]:
+    words = _words(fact["fact_key"])
+    if isinstance(fact.get("value"), dict):
+        for key in fact["value"]:
+            words |= _words(str(key))
+    return words
+
+
+# Backwards-compatible name: the record type was born in a medical benchmark.
+Passport = Record

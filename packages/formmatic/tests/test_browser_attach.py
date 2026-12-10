@@ -1,7 +1,8 @@
 """Tests for everyday-Chrome attach (DevToolsActivePort), stale-port handling, and persistent MCP CDP pooling.
 
-    bench/.venv/bin/python packages/formmatic/tests/test_browser_attach.py
+bench/.venv/bin/python packages/formmatic/tests/test_browser_attach.py
 """
+
 from __future__ import annotations
 
 import functools
@@ -18,11 +19,12 @@ import time
 from pathlib import Path
 from unittest import mock
 
-REPO = Path(__file__).resolve().parents[3]
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
 for pkg in ("packages/formmatic", "packages/fill-tools", "packages/form-memory"):
     sys.path.insert(0, str(REPO / pkg))
 
-from formmatic import browser
+from formmatic import browser, cli
 from formmatic.config import MANAGED_CDP, Config
 
 
@@ -56,13 +58,27 @@ def test_read_active_port_live_and_stale() -> None:
         try:
             live_port = srv.getsockname()[1]
             port_file.write_text(f"{live_port}\n/devtools/browser/live-123\n")
-            assert browser.read_active_port(profile) == f"ws://127.0.0.1:{live_port}/devtools/browser/live-123"
-            assert browser.read_active_port(port_file) == f"ws://127.0.0.1:{live_port}/devtools/browser/live-123"
-            assert browser.reachable(f"ws://127.0.0.1:{live_port}/devtools/browser/live-123") is True
+            assert (
+                browser.read_active_port(profile)
+                == f"ws://127.0.0.1:{live_port}/devtools/browser/live-123"
+            )
+            assert (
+                browser.read_active_port(port_file)
+                == f"ws://127.0.0.1:{live_port}/devtools/browser/live-123"
+            )
+            assert (
+                browser.reachable(
+                    f"ws://127.0.0.1:{live_port}/devtools/browser/live-123"
+                )
+                is True
+            )
         finally:
             srv.close()
 
-        assert browser.reachable(f"ws://127.0.0.1:{live_port}/devtools/browser/live-123") is False
+        assert (
+            browser.reachable(f"ws://127.0.0.1:{live_port}/devtools/browser/live-123")
+            is False
+        )
 
 
 def test_resolve_modes() -> None:
@@ -73,7 +89,9 @@ def test_resolve_modes() -> None:
         srv.listen(5)
         live_port = srv.getsockname()[1]
         try:
-            (profile / "DevToolsActivePort").write_text(f"{live_port}\n/devtools/browser/abc\n")
+            (profile / "DevToolsActivePort").write_text(
+                f"{live_port}\n/devtools/browser/abc\n"
+            )
             fake_dirs = {"chrome": profile, "edge": Path(tmp) / "missing-edge"}
             with mock.patch.object(browser, "user_data_dirs", return_value=fake_dirs):
                 mode, endpoint = browser.resolve(Config(cdp="auto"))
@@ -99,9 +117,18 @@ def test_resolve_modes() -> None:
         finally:
             srv.close()
 
-        # After listener stops, auto must fall back to managed Chrome.
-        with mock.patch.object(browser, "user_data_dirs", return_value={"chrome": profile}):
-            assert browser.resolve(Config(cdp="auto")) == ("managed", MANAGED_CDP)
+        # After listener stops, auto must NOT fall back to a managed browser: formmatic attaches to the
+        # agent's/everyday browser and says so when none is running with remote debugging.
+        with mock.patch.object(
+            browser, "user_data_dirs", return_value={"chrome": profile}
+        ):
+            try:
+                browser.resolve(Config(cdp="auto"))
+                raise AssertionError(
+                    "expected RuntimeError for auto with no everyday browser"
+                )
+            except RuntimeError as err:
+                assert "does not start a separate browser" in str(err)
             try:
                 browser.resolve(Config(cdp="chrome"))
                 raise AssertionError("expected RuntimeError for stale chrome")
@@ -145,11 +172,15 @@ class CountingProxy:
             # Emulate Chrome 144+ native remote-debugging mode: /json/* returns 404!
             if first.startswith(b"GET /json"):
                 self.http_404s += 1
-                client.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                client.sendall(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
                 return
             if b"Upgrade: websocket" in first or b"upgrade: websocket" in first:
                 self.ws_upgrades += 1
-            upstream = socket.create_connection(("127.0.0.1", self.target_port), timeout=2.0)
+            upstream = socket.create_connection(
+                ("127.0.0.1", self.target_port), timeout=2.0
+            )
             upstream.sendall(first)
             client.setblocking(False)
             upstream.setblocking(False)
@@ -184,7 +215,9 @@ def test_mcp_reuses_single_websocket_over_devtools_active_port() -> None:
     chrome = browser.find_chrome(Config())
     assert chrome, "Chrome/Chromium required for e2e test"
 
-    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(REPO / "bench/site")))
+    site = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(Quiet, directory=str(HERE / "fixtures"))
+    )
     threading.Thread(target=site.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{site.server_address[1]}"
 
@@ -194,18 +227,59 @@ def test_mcp_reuses_single_websocket_over_devtools_active_port() -> None:
         chrome_profile.mkdir()
         home = root / "formmatic-home"
         home.mkdir()
-        (home / "record.json").write_text(json.dumps({
-            "demographics": {"given_name": "Corina", "family_name": "Rutherford", "date_of_birth": "1994-12-18"},
-            "contact": {"phone": "555-397-6963", "address": {"line": ["436 McClure Junction"], "city": "Brockton", "state": "MA", "postal_code": "02302"}},
-            "facts": [{"id": "P0001", "fact_key": "contact.email", "status": "known", "value": "corina@example.test"},
-                      {"id": "P0002", "fact_key": "emergency_contact", "status": "known",
-                       "value": {"name": "Jordan Rutherford", "phone": "555-384-9845", "relationship": "Friend"}}],
-        }))
+        (home / "record.json").write_text(
+            json.dumps(
+                {
+                    "demographics": {
+                        "given_name": "Corina",
+                        "family_name": "Rutherford",
+                        "date_of_birth": "1994-12-18",
+                    },
+                    "contact": {
+                        "phone": "555-397-6963",
+                        "address": {
+                            "line": ["436 McClure Junction"],
+                            "city": "Brockton",
+                            "state": "MA",
+                            "postal_code": "02302",
+                        },
+                    },
+                    "facts": [
+                        {
+                            "id": "P0001",
+                            "fact_key": "contact.email",
+                            "status": "known",
+                            "value": "corina@example.test",
+                        },
+                        {
+                            "id": "P0002",
+                            "fact_key": "emergency_contact",
+                            "status": "known",
+                            "value": {
+                                "name": "Jordan Rutherford",
+                                "phone": "555-384-9845",
+                                "relationship": "Friend",
+                            },
+                        },
+                    ],
+                }
+            )
+        )
 
         proc = subprocess.Popen(
-            [chrome, "--headless=new", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
-             f"--user-data-dir={chrome_profile}", "--no-first-run", "--no-default-browser-check", "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+            [
+                chrome,
+                "--headless=new",
+                "--remote-debugging-port=0",
+                "--remote-debugging-address=127.0.0.1",
+                f"--user-data-dir={chrome_profile}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
         )
         proxy = None
         try:
@@ -214,46 +288,100 @@ def test_mcp_reuses_single_websocket_over_devtools_active_port() -> None:
             while time.time() < deadline and not active_port_file.exists():
                 time.sleep(0.1)
             assert active_port_file.exists(), "Chrome did not write DevToolsActivePort"
-            lines = [line.strip() for line in active_port_file.read_text().splitlines() if line.strip()]
+            lines = [
+                line.strip()
+                for line in active_port_file.read_text().splitlines()
+                if line.strip()
+            ]
             real_port, ws_path = int(lines[0]), lines[1]
 
             proxy = CountingProxy(real_port)
             # Point a fake everyday profile's DevToolsActivePort at our counting proxy (where /json/* is 404).
             everyday_profile = root / "everyday-chrome"
             everyday_profile.mkdir()
-            (everyday_profile / "DevToolsActivePort").write_text(f"{proxy.port}\n{ws_path}\n")
+            (everyday_profile / "DevToolsActivePort").write_text(
+                f"{proxy.port}\n{ws_path}\n"
+            )
 
             env = {
                 **os.environ,
                 "FORMMATIC_HOME": str(home),
                 "FORMMATIC_CDP": str(everyday_profile),
-                "PYTHONPATH": ":".join(str(REPO / p) for p in ("packages/formmatic", "packages/fill-tools", "packages/form-memory")),
+                "PYTHONPATH": ":".join(
+                    str(REPO / p)
+                    for p in (
+                        "packages/formmatic",
+                        "packages/fill-tools",
+                        "packages/form-memory",
+                    )
+                ),
             }
 
             messages = [
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18"},
+                },
                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
-                {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                 "params": {"name": "fill_form", "arguments": {"url": f"{base}/primary_care_registration/"}}},
-                {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                 "params": {"name": "answer_fields", "arguments": {"answers": [
-                     {"id": "q1", "decision": "needs_user_input", "reason": "not in record"},
-                 ]}}},
-                {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                 "params": {"name": "fill_form", "arguments": {"url": f"{base}/insurance_update/"}}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "fill_form",
+                        "arguments": {"url": f"{base}/job_application/"},
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "answer_fields",
+                        "arguments": {
+                            "answers": [
+                                {
+                                    "id": "q1",
+                                    "decision": "needs_user_input",
+                                    "reason": "not in record",
+                                },
+                            ]
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "fill_form",
+                        "arguments": {"url": f"{base}/rental_application/"},
+                    },
+                },
             ]
             done = subprocess.run(
                 [sys.executable, "-m", "formmatic", "mcp"],
                 input="\n".join(map(json.dumps, messages)) + "\n",
-                capture_output=True, text=True, env=env, timeout=120,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=120,
             )
             assert done.returncode == 0, done.stdout + done.stderr
             replies = {r["id"]: r for r in map(json.loads, done.stdout.splitlines())}
             for rid in (2, 3, 4):
                 assert not replies[rid]["result"]["isError"], replies[rid]
-            assert proxy.http_404s == 0, f"should never call /json/* in DevToolsActivePort mode, got {proxy.http_404s}"
-            assert proxy.ws_upgrades == 1, f"expected 1 WebSocket upgrade across 3 tool calls, got {proxy.ws_upgrades}"
-            print(f"e2e ok: 3 MCP tool calls over DevToolsActivePort used {proxy.ws_upgrades} WebSocket upgrade (0 /json/* calls)")
+            assert proxy.http_404s == 0, (
+                f"should never call /json/* in DevToolsActivePort mode, got {proxy.http_404s}"
+            )
+            assert proxy.ws_upgrades == 1, (
+                f"expected 1 WebSocket upgrade across 3 tool calls, got {proxy.ws_upgrades}"
+            )
+            print(
+                f"e2e ok: 3 MCP tool calls over DevToolsActivePort used {proxy.ws_upgrades} WebSocket upgrade (0 /json/* calls)"
+            )
         finally:
             if proxy is not None:
                 proxy.close()
@@ -265,8 +393,38 @@ def test_mcp_reuses_single_websocket_over_devtools_active_port() -> None:
             site.shutdown()
 
 
+def test_doctor_ok_gating() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        db = root / "memory.db"
+        cfg = Config(memory_db=str(db), record=str(root / "record.json"), cdp="auto")
+        with (
+            mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(root)}),
+            mock.patch.object(cli, "load", return_value=cfg),
+            mock.patch.object(browser, "find_everyday_browser", return_value=None),
+            mock.patch.object(browser, "resolve", side_effect=RuntimeError("no browser")),
+            mock.patch.object(browser, "reachable", return_value=False),
+            mock.patch.object(browser, "find_chrome", return_value="/usr/bin/chrome"),
+        ):
+            db.write_text("")
+            rep = cli.doctor()
+            assert rep["memory_db_exists"] is True and rep["browser_running"] is False
+            assert rep["ok"] is False, rep
+        with (
+            mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(root)}),
+            mock.patch.object(cli, "load", return_value=cfg),
+            mock.patch.object(browser, "find_everyday_browser", return_value=("chrome", "ws://127.0.0.1:1/x")),
+            mock.patch.object(browser, "resolve", return_value=("everyday:chrome", "ws://127.0.0.1:1/x")),
+            mock.patch.object(browser, "reachable", return_value=True),
+            mock.patch.object(browser, "find_chrome", return_value="/usr/bin/chrome"),
+        ):
+            rep = cli.doctor()
+            assert rep["ok"] is True, rep
+
+
 if __name__ == "__main__":
     test_read_active_port_live_and_stale()
     test_resolve_modes()
+    test_doctor_ok_gating()
     test_mcp_reuses_single_websocket_over_devtools_active_port()
     print("browser attach tests ok")

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import os
 from datetime import date
 from pathlib import Path
 
@@ -22,7 +23,22 @@ import passports as pp
 import score as scorer
 import serve
 
-CHROME = Path.home() / "Library/Caches/ms-playwright/chromium-1223/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+def _find_chrome() -> Path:
+    """The browser to drive: $FORMMATIC_CHROME, else any Playwright-downloaded Chromium, else the macOS cache."""
+    if os.environ.get("FORMMATIC_CHROME"):
+        return Path(os.environ["FORMMATIC_CHROME"]).expanduser()
+    for root in (Path.home() / "Library/Caches/ms-playwright", Path.home() / ".cache/ms-playwright"):
+        hits = (
+            sorted(root.glob("chromium-*/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"))
+            + sorted(root.glob("chromium-*/chrome-linux/chrome"))
+            + sorted(root.glob("chromium-*/chrome-headless-shell-linux64/chrome-headless-shell"))
+        )
+        if hits:
+            return hits[-1]
+    return Path.home() / "Library/Caches/ms-playwright/chromium-1223/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+
+
+CHROME = _find_chrome()
 SITE = serve.SITE
 
 

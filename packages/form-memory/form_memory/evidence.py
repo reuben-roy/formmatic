@@ -4,8 +4,8 @@ Each answer stores a fingerprint of the facts it cites. On recall the fingerprin
 record; if a cited fact changed, disappeared, stopped being current or expired, the answer is stale and not served.
 An abstention ("the record has no answer") cites nothing, so it is tied to the whole record: any change re-opens it.
 
-A record is any JSON object. A citation is either the `id` of an entry in its `facts` list (the passport
-format) or a dotted path such as `demographics.given_name`.
+A record is any JSON object. A citation is either the `id` of an entry in its `facts` list
+or a dotted path such as `demographics.given_name`.
 """
 from __future__ import annotations
 

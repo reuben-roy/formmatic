@@ -9,6 +9,7 @@ Three keys per question, from strictest to loosest:
 The vocabulary below is generic form wording. It was written from the dev forms and general knowledge, never from
 held-out benchmark forms. Add to it with a JSON file of [pattern, replacement] pairs (FORM_MEMORY_SYNONYMS).
 """
+
 from __future__ import annotations
 
 import json
@@ -24,13 +25,25 @@ SYNONYMS = [
     (r"\b(zip code|zip|postal code|postcode)\b", "postal code"),
     (r"\b(town or city|city or town)\b", "city"),
     (r"\b(email address|e mail address|e mail)\b", "email"),
-    (r"\b(phone number|telephone number|telephone|mobile number|mobile phone|cell phone|mobile|cell)\b", "phone"),
+    (
+        r"\b(phone number|telephone number|telephone|mobile number|mobile phone|cell phone|mobile|cell)\b",
+        "phone",
+    ),
     (r"\b(street address|home address|address line 1)\b", "street"),
-    (r"\b(sex assigned at birth|gender at birth|sex at birth|birth sex)\b", "birth sex"),
-    (r"\b(insurance company|insurance carrier|insurance provider|insurer|health plan)\b", "insurer"),
+    (
+        r"\b(sex assigned at birth|gender at birth|sex at birth|birth sex)\b",
+        "birth sex",
+    ),
+    (
+        r"\b(insurance company|insurance carrier|insurance provider|insurer|health plan)\b",
+        "insurer",
+    ),
     (r"\b(member id|member number|membership number|member id number)\b", "member id"),
     (r"\b(group number|group no|group id)\b", "group number"),
-    (r"\b(primary care physician|primary care provider|primary care doctor|primary doctor|family doctor|pcp)\b", "primary care physician"),
+    (
+        r"\b(primary care physician|primary care provider|primary care doctor|primary doctor|family doctor|pcp)\b",
+        "primary care physician",
+    ),
     (r"\b(preferred pharmacy|pharmacy on file)\b", "pharmacy"),
     (r"\b(relationship status)\b", "marital status"),
     (r"\b(preferred language|primary language|language spoken)\b", "language"),
@@ -39,29 +52,98 @@ SYNONYMS = [
     (r"\b(current employer|employer name)\b", "employer"),
 ]
 
-STOP = {"a", "an", "the", "your", "you", "please", "enter", "provide", "what", "is", "are", "of", "and", "or", "best",
-        "type", "here", "list", "to", "for", "in", "on", "with", "we", "our", "us", "if", "any", "do", "does", "have"}
+STOP = {
+    "a",
+    "an",
+    "the",
+    "your",
+    "you",
+    "please",
+    "enter",
+    "provide",
+    "what",
+    "is",
+    "are",
+    "of",
+    "and",
+    "or",
+    "best",
+    "type",
+    "here",
+    "list",
+    "to",
+    "for",
+    "in",
+    "on",
+    "with",
+    "we",
+    "our",
+    "us",
+    "if",
+    "any",
+    "do",
+    "does",
+    "have",
+}
 
-DISCRIMINATORS = {"emergency", "their", "pharmacy", "landlord", "employer", "spouse", "partner", "mother", "father",
-                  "parent", "guardian", "child", "children", "subscriber", "holder", "secondary", "previous", "past",
-                  "former", "prior", "current", "currently", "ever", "work", "mailing", "billing", "referring",
-                  "family", "relative", "insured", "dependent", "minor", "school", "physician", "doctor"}
+DISCRIMINATORS = {
+    "emergency",
+    "their",
+    "pharmacy",
+    "landlord",
+    "employer",
+    "spouse",
+    "partner",
+    "mother",
+    "father",
+    "parent",
+    "guardian",
+    "child",
+    "children",
+    "subscriber",
+    "holder",
+    "secondary",
+    "previous",
+    "past",
+    "former",
+    "prior",
+    "current",
+    "currently",
+    "ever",
+    "work",
+    "mailing",
+    "billing",
+    "referring",
+    "family",
+    "relative",
+    "insured",
+    "dependent",
+    "minor",
+    "school",
+    "physician",
+    "doctor",
+}
 
 NEVER_STORE = re.compile(
     r"signature|\bsign here\b|\bsigned?\b|attest|initials|\bconsent\b|office use|staff only|for office|\bclerk\b|registrar|"
     r"password|passcode|\bpin\b|\bcvv\b|\bcvc\b|security code|card number|credit card|debit card|routing number|bank account",
-    re.I)
+    re.I,
+)
 VOLATILE = re.compile(
-    r"\btoday\b|\btoday s\b|this visit|reason for (the |your )?visit|chief complaint|symptom|date of (visit|service|injury|accident)|"
-    r"\bpain (level|scale)\b|how did you hear|current date",
-    re.I)
+    r"\btoday s date\b|\bcurrent date\b|this visit|reason for (the |your |today s )?(visit|appointment)|chief complaint|symptom|\bdate today\b|\btoday\s*$|"
+    r"date of (the )?(visit|service|appointment|loss|claim|injury|accident)|\bpain (level|scale)\b|how did you hear",
+    re.I,
+)
 
 
 def _extra_synonyms() -> list[tuple[str, str]]:
     path = os.environ.get("FORM_MEMORY_SYNONYMS")
     if not path:
         return []
-    return [(pattern, replacement) for pattern, replacement in json.loads(Path(path).read_text())]
+    return [
+        (pattern, replacement)
+        for pattern, replacement in json.loads(Path(path).read_text())
+    ]
 
 
 _RULES = [(re.compile(p), r) for p, r in [*_extra_synonyms(), *SYNONYMS]]
@@ -103,9 +185,9 @@ def refuse_reason(label: str, context: str) -> str | None:
     """Why a question must never be stored, or None."""
     asked = f"{label} {context}"
     if NEVER_STORE.search(asked):
-        return "signatures, consent, staff fields and secrets are never stored"
+        return "secrets and one-off sign-off fields are not stored for reuse"
     if VOLATILE.search(norm(asked)):
-        return "the answer changes with each visit"
+        return "this answer depends on the occasion, so it is not stored for reuse"
     return None
 
 
@@ -120,5 +202,13 @@ def fit_option(value, options: list[str]):
     exact = [o for o in options if norm(o) == text]
     if exact:
         return exact[0]
-    near = [o for o in options if text and (re.search(rf"\b{re.escape(text)}\b", norm(o)) or re.search(rf"\b{re.escape(norm(o))}\b", text))]
+    near = [
+        o
+        for o in options
+        if text
+        and (
+            re.search(rf"\b{re.escape(text)}\b", norm(o))
+            or re.search(rf"\b{re.escape(norm(o))}\b", text)
+        )
+    ]
     return near[0] if len(near) == 1 else None

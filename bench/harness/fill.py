@@ -40,12 +40,12 @@ import score as scorer  # noqa: E402
 import serve  # noqa: E402
 from check_forms import CHROME  # noqa: E402
 
-TASK = """Fill out the web form at {url} for the synthetic patient whose record is ./passport.json.
+TASK = """Fill out the web form at {url} for the person whose record is ./passport.json.
 
 Rules:
 - Use only what the record supports. Do not guess.
 - If the record has no answer, or the fact is missing, conflicted or expired, leave the field blank and list it under needs_review.
-- For current medications, list only active ones, not past ones.
+- For questions about current items, use only current ones, not past or ended ones.
 - Never sign or attest. Never fill staff-only or office-use fields.
 - Never press Submit. If the form has several steps, use Next to reach each one.
 
@@ -82,8 +82,11 @@ def prices(model: str) -> dict:
 
 
 def run_tools(args, url: str, cdp: int, run_dir: Path, agent: Path, stdout, stderr) -> tuple[int | None, bool]:
-    command = [str(BENCH / ".venv/bin/python"), "-m", "fill_tools", "--cdp", str(cdp), "--url", url, "--passport", "passport.json", "--model", args.model,
-               "--prices", json.dumps(prices(args.model)), "--out", "report.json"]
+    # The sandbox denies reads of bench/harness, so the runner and its mapper travel into run_dir.
+    for name in ("run_fill_tools.py", "fireworks_mapper.py"):
+        shutil.copy(HERE / name, run_dir / name)
+    command = [str(BENCH / ".venv/bin/python"), str(run_dir / "run_fill_tools.py"), "--cdp", str(cdp), "--url", url, "--record", "passport.json",
+               "--model", args.model, "--prices", json.dumps(prices(args.model)), "--out", "report.json"]
     if args.memory:
         command += ["--memory", "memory.db", "--profile", args.patient]
     return sandbox.run_contained(command, run_dir, agent, timeout=args.timeout, stdout=stdout, stderr=stderr,

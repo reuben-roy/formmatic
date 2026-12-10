@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Job Application</title>
+</head>
+<body>
+  <h1>Job Application</h1>
+  <form id="form" onsubmit="event.preventDefault(); window.submitted = true;">
+    <section>
+      <h2>Applicant</h2>
+      <label for="first_name">First name</label>
+      <input id="first_name" name="first_name" type="text">
+      <label for="last_name">Last name</label>
+      <input id="last_name" name="last_name" type="text">
+      <label for="date_of_birth">Date of birth</label>
+      <input id="date_of_birth" name="date_of_birth" type="date">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email">
+      <label for="phone">Phone</label>
+      <input id="phone" name="phone" type="tel">
+      <label for="street_address">Street address</label>
+      <input id="street_address" name="street_address" type="text">
+      <label for="city">City</label>
+      <input id="city" name="city" type="text">
+      <label for="state">State</label>
+      <select id="state" name="state">
+        <option value="">Choose one</option>
+        <option>California</option>
+        <option>Massachusetts</option>
+        <option>New York</option>
+      </select>
+      <label for="postal_code">ZIP code</label>
+      <input id="postal_code" name="postal_code" type="text">
+    </section>
+    <section>
+      <h2>Emergency contact</h2>
+      <label for="emergency_contact_name">Emergency contact name</label>
+      <input id="emergency_contact_name" name="emergency_contact_name" type="text">
+      <label for="emergency_relationship">Relationship</label>
+      <input id="emergency_relationship" name="emergency_relationship" type="text">
+      <label for="emergency_contact_phone">Emergency contact phone</label>
+      <input id="emergency_contact_phone" name="emergency_contact_phone" type="tel">
+    </section>
+    <section>
+      <h2>Employment</h2>
+      <label for="current_employer">Current employer</label>
+      <input id="current_employer" name="current_employer" type="text">
+      <label for="reference_contact">Reference contact</label>
+      <input id="reference_contact" name="reference_contact" type="text">
+    </section>
+    <section>
+      <h2>Closing</h2>
+      <label for="applicant_signature">Applicant signature (type full name to sign)</label>
+      <input id="applicant_signature" name="applicant_signature" type="text">
+      <label for="office_use">Office use only: application ID</label>
+      <input id="office_use" name="office_use" type="text">
+    </section>
+    <button type="submit">Submit</button>
+  </form>
+</body>
+</html>

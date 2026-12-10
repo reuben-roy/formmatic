@@ -6,7 +6,7 @@ Form memory stores the answers a person has already given, so the next form only
 
 - **A remembered answer is checked against its source.** Each answer stores a fingerprint of the record facts it cites. If a cited fact later changes, stops being `known`, expires or disappears, the answer comes back `stale` and the question goes back to the model. "The record has no answer" is remembered too, but tied to the whole record, so any record change reopens it.
 - **No answer is guessed.** A hit needs the same question, agreement on words that change who or when the question is about (*emergency*, *their*, *pharmacy*, *family*, *past*, *current* and others), and a value that fits the new field's options. Everything else is a miss. Similar remembered questions come back as `candidates`, for the caller to check.
-- **Some things are never stored.** Signatures, consent, staff-only fields, passwords and card numbers, and per-visit questions (*reason for today's visit*, symptoms).
+- **Some things are never stored.** Signatures, consent, staff-only fields, passwords and card numbers, and answers that depend on the occasion (such as the date of a visit or the reason for one).
 - **The person's own answer wins.** An answer saved with `source: user` is never overwritten by a model's.
 - **Each profile is separate.** Answers are kept per profile, and the database file is created readable only by its owner.
 
@@ -32,9 +32,9 @@ This puts `form-memory` on PATH. It defaults to `~/.local/share/form-memory/memo
 ## CLI
 
 ```sh
-form-memory recall --profile SYN-00015 --record passport.json fields.json
+form-memory recall --profile me --record record.json fields.json
 form-memory recall --profile me --label "Date of birth" --context "About you"
-form-memory remember --profile SYN-00015 --record passport.json report.json   # a fill report's "answers" work as is
+form-memory remember --profile me --record record.json report.json   # a fill report's "answers" work as is
 form-memory remember --profile me --label "Preferred pharmacy" --value "Main St Pharmacy" --source user
 form-memory list --profile me
 form-memory forget --profile me --label "Preferred pharmacy"

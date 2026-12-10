@@ -25,7 +25,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parent / "results/memory"
-SEQUENCE = ["primary_care_registration", "urgent_care_history", "insurance_update", "primary_care_registration"]
+SEQUENCE = ["primary_care_registration", "urgent_care_history", "insurance_update", "rental_application", "primary_care_registration"]
 PATIENTS = ["SYN-00015", "SYN-00037"]
 # Mean cost per form from the 12-run dev pilot (SUPERVISION_STATUS.md). Memory should only lower it, so this is a ceiling.
 COST = {"browser-tools": 0.0269, "fill-tools": 0.0054}

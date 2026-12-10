@@ -35,9 +35,11 @@ Done when the output shows `"mcp": "registered"` for your harness.
 formmatic doctor
 ```
 
-If `chrome` is null, ask the person whether to install Chrome, or run `formmatic install-browser` to download Chromium. formmatic opens forms in its own Chrome window, on its own profile, so the person can watch it and log in to sites there.
+formmatic is an addition to the agent you already use: it works inside that agent's browser (any Chromium browser over CDP; Chrome on macOS is best supported and tested) and speeds filling up with stored answers from the record and memory. It does not start a separate browser by default.
 
-Done when `formmatic doctor` prints `"ok": true`.
+If `chrome` is null, ask the person to install Chrome (or run `formmatic install-browser` to download Chromium), and to enable remote debugging once in the browser the agent uses (for everyday Chrome: `chrome://inspect/#remote-debugging`). A managed browser launched by formmatic is available only when explicitly configured (`--cdp managed` or `FORMMATIC_CDP=managed`); harnesses that launch their own browser should pass its CDP address instead.
+
+Done when `formmatic doctor` prints `"ok": true` **and** `"browser_running": true` — the database existing is not enough; formmatic must be able to reach the browser it will attach to.
 
 ## 5. Fill in the record
 

@@ -17,7 +17,7 @@ Use the MCP tools `fill_form`, `answer_fields` and `save_fact` if you have them.
 formmatic fill "https://example.com/apply"
 ```
 
-formmatic attaches to your everyday Chrome if remote debugging is enabled (`chrome://inspect/#remote-debugging`), or opens its own Chrome window otherwise, reusing any tab already showing the form. Leave the URL out to keep working on the form already open. Add `--restart` to start the form again.
+formmatic attaches to the browser your agent is already using (or your everyday Chromium browser) when remote debugging is enabled (`chrome://inspect/#remote-debugging`), reusing any tab already showing the form. It does not start a separate browser by default; a managed browser is used only when one is explicitly configured. Leave the URL out to keep working on the form already open. Add `--restart` to start the form again. Chrome on macOS is the best-supported browser.
 
 ## 2. Answer what is left
 
@@ -38,7 +38,7 @@ Repeat until `"status": "done"`. Each round may bring new questions that earlier
 
 ## 3. Hand back
 
-The final report lists what was filled, `needs_review` (things the person must check or supply), `blocked` (signatures, consent and staff-only fields, which a person must complete), and `unconfirmed` (values the page did not keep). Tell the person what is left, and that they review and submit the form themselves. Never press Submit.
+The final report lists what was filled, `needs_review` (things the person must check or supply), and `unconfirmed` (values the page did not keep). Sign-off, consent and staff-only fields are left as questions for the person or agent to decide; formmatic does not block them and never completes them silently. Tell the person what is left, and that they review and submit the form themselves. Never press Submit.
 
 ## When the person tells you something
 
@@ -54,5 +54,5 @@ Saved facts and answers are reused on the next form, so the person never types t
 ## If something goes wrong
 
 - `formmatic doctor` checks the browser, the database and the harness setup.
-- If a widget cannot be filled, it shows up under `needs_review` with the reason "could not be applied". Use your own browser tool on that field only. formmatic's Chrome listens for remote control at the `browser` address in `formmatic doctor`.
+- If a widget cannot be filled, it shows up under `needs_review` with the reason "could not be applied". Use your own browser tool on that field only. formmatic works in the same browser as your agent; the `browser` address in `formmatic doctor` shows where it attaches.
 - Run setup again with `formmatic setup` if the tools are missing.

@@ -6,6 +6,13 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 dependencies = ["playwright>=1.45"]
+authors = [{name = "Reuben Roy"}]
+keywords = ["form-filling", "ai-agent", "automation", "mcp", "browser", "cdp"]
+classifiers = [
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3",
+    "Topic :: Office/Business",
+]
 
 [project.optional-dependencies]
 bench = ["httpx>=0.27"]

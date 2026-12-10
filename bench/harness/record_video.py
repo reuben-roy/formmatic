@@ -1,6 +1,6 @@
 """Record a real-time side-by-side comparison video (baseline vs formmatic) from a held-out run.
 
-    bench/.venv/bin/python bench/harness/record_video.py --harness claude --model haiku --form hospital_preadmission --patient SYN-00006 --heldout --out-dir heldout-v1
+    bench/.venv/bin/python bench/harness/record_video.py --harness claude --model haiku --form job_application --patient SYN-00006 --heldout --out-dir heldout-v1
 """
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--harness", default="claude")
     ap.add_argument("--model", default="haiku")
-    ap.add_argument("--form", default="hospital_preadmission")
+    ap.add_argument("--form", default="job_application")
     ap.add_argument("--patient", default="SYN-00006")
     ap.add_argument("--heldout", action="store_true")
     ap.add_argument("--out-dir", default="heldout-v1")
