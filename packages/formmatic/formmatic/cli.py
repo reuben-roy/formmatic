@@ -95,6 +95,15 @@ def _leaves(node):
         yield node
 
 
+def _answer_batch(file: str) -> dict[str, Any]:
+    data = json.loads(sys.stdin.read() if file == "-" else Path(file).read_text())
+    if isinstance(data, list):
+        return {"answers": data}
+    if not isinstance(data, dict) or not isinstance(data.get("answers"), list):
+        raise ValueError("Expected a list or an object containing an answers list")
+    return cast(dict[str, Any], data)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
         prog="formmatic",
@@ -168,12 +177,7 @@ def main(argv: list[str] | None = None) -> None:
                 session.compact = args.compact
                 _print(session.read())
         elif args.command == "answer":
-            answers = json.loads(
-                sys.stdin.read() if args.file == "-" else Path(args.file).read_text()
-            )
-            envelope: dict[str, Any] = (
-                {"answers": answers} if isinstance(answers, list) else cast(dict[str, Any], answers)
-            )
+            envelope = _answer_batch(args.file)
             stack, session = _session(args.url)
             with stack:
                 session.compact = args.compact

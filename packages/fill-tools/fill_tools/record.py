@@ -175,6 +175,52 @@ def _identity_words(questions: list[str]) -> set[str]:
     return wanted_words
 
 
+def _matches_fact(
+    fact: dict[str, Any], routes: tuple[str, ...], wanted: set[str], *, scoped: bool, fallback: bool
+) -> bool:
+    key = fact["fact_key"]
+    words = _words(key)
+    if _is_secret(words) or "ssn" in words:
+        return False
+    if key.startswith(routes):
+        return True
+    if key.startswith(HISTORY):
+        return False
+    subjects = words - {"active", "resolved", "past", "history"} if scoped else words
+    if fallback or wanted & subjects:
+        return True
+    value_words = _fact_words(fact) - words - _GENERIC_VALUE_KEYS
+    return len(wanted & value_words) >= 2
+
+
+def _fact_lines(facts: list[dict[str, Any]], *, grouped: bool) -> list[str]:
+    expired: Counter[str] = Counter()
+    groups: dict[tuple[str, tuple[str, ...]], list[list[Any]]] = {}
+    lines: list[str] = []
+    for fact in facts:
+        key = fact["fact_key"]
+        status = _status(fact)
+        if grouped and status == "expired":
+            expired[key] += 1
+            continue
+        fid = fact.get("id", key)
+        value = _public(compact(fact.get("value")))
+        header = f"{key} [{status}]"
+        if fact.get("valid_until"):
+            header += f" valid_until={fact['valid_until']}"
+        if grouped and isinstance(value, dict):
+            obj = cast(dict[str, Any], value)
+            groups.setdefault((header, tuple(obj)), []).append([fid, *obj.values()])
+        else:
+            lines.append(f"{fid} {header} {json.dumps(value, default=str)}")
+    lines.extend(
+        f"{header} " + json.dumps([["id", *columns], *rows], separators=(",", ":"))
+        for (header, columns), rows in groups.items()
+    )
+    lines.extend(f"{key} [expired] {count} withheld" for key, count in expired.items())
+    return lines
+
+
 class Record:
     def __init__(self, data: dict):
         data = dict(data) if isinstance(data, dict) else {}
@@ -212,7 +258,9 @@ class Record:
 
     def retrieve(self, questions: list[str], *, scoped: bool = False, grouped: bool = False) -> str:
         """The record lines for these questions. Scoped mode omits unrelated lines even on unknown questions."""
-        keys, unrouted, wanted_words = set(), False, set()
+        keys: set[str] = set()
+        wanted_words: set[str] = set()
+        unrouted = False
         for question in questions:
             hits = [route for pattern, route in ROUTES if re.search(pattern, question, re.I)]
             keys.update(k for route in hits for k in route)
@@ -222,8 +270,6 @@ class Record:
             unrouted = False
             wanted_words.update(_identity_words(questions))
             wanted_words -= {"detail", "other", "information", "contact", "form", "patient"}
-        expired: Counter[str] = Counter()
-        groups: dict[tuple[str, tuple[str, ...]], list[list[Any]]] = {}
         lines: list[str] = []
         for path, value in self.base.items():
             words = _words(path.replace(".", " "))
@@ -233,42 +279,13 @@ class Record:
             identity = _IDENTITY.search(path) and not scoped
             if identity or wanted_words & words or unrouted:
                 lines.append(f"{path} = {value}")
-        for fact in self.data.get("facts") or []:
-            key = fact["fact_key"]
-            key_words = _words(key)
-            if _is_secret(key_words) or "ssn" in key_words:
-                continue
-            routed = key.startswith(tuple(keys)) if keys else False
-            value_words = _fact_words(fact) - key_words - _GENERIC_VALUE_KEYS
-            # Generic value keys (name, phone, date) are too common to match on alone; require a key hit or >=2 non-generic tokens.
-            subject_words = (
-                key_words - {"active", "resolved", "past", "history"} if scoped else key_words
-            )
-            token_hit = bool(wanted_words & subject_words) or len(wanted_words & value_words) >= 2
-            historical = key.startswith(HISTORY) and not routed
-            if historical:
-                continue
-            if routed or token_hit or unrouted:
-                dates = "".join(
-                    f" {name}={fact[name]}" for name in ("valid_until",) if fact.get(name)
-                )
-                status = _status(fact)
-                if grouped and status == "expired":
-                    expired[key] += 1
-                    continue
-                fid = fact.get("id", key)
-                value = _public(compact(fact.get("value")))
-                header = f"{key} [{status}]{dates}"
-                if grouped and isinstance(value, dict):
-                    obj = cast(dict[str, Any], value)
-                    groups.setdefault((header, tuple(obj)), []).append([fid, *obj.values()])
-                else:
-                    lines.append(f"{fid} {header} {json.dumps(value, default=str)}")
-        lines.extend(
-            f"{header} " + json.dumps([["id", *columns], *rows], separators=(",", ":"))
-            for (header, columns), rows in groups.items()
-        )
-        lines.extend(f"{key} [expired] {count} withheld" for key, count in expired.items())
+        routes = tuple(keys)
+        matching = [
+            fact
+            for fact in self.data["facts"]
+            if _matches_fact(fact, routes, wanted_words, scoped=scoped, fallback=unrouted)
+        ]
+        lines.extend(_fact_lines(matching, grouped=grouped))
         return "\n".join(lines)
 
     def cited(self, ref: str) -> tuple[str, str] | None:
