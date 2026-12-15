@@ -34,7 +34,11 @@ formmatic answer - <<'EOF'
 EOF
 ```
 
-Repeat until `"status": "done"`. Each round may bring new questions that earlier answers revealed.
+Send all independent answers for the step in one batch. Prefer an object with `revision` copied from the last question result and the list under `answers`. If the revision is stale, read the form again and reconsider the answers. A saved fact also changes the revision.
+
+For shorter replies, use `compact: true` in MCP or `--compact` on both commands. In grouped record tables the first row names the columns. Cite the first cell of each data row you use. Expired facts appear as counts and cannot support answers. Read without compact mode for the surrounding fields or completed values.
+
+Repeat while the status is `needs_answers`. Stop on `incomplete` and show the person the errors and unconfirmed fields. Each round may reveal new questions.
 
 ## 3. Hand back
 

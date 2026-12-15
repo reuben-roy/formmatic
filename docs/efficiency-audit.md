@@ -130,3 +130,33 @@ Only with the existing private synthetic fixture export and rendered site descri
 uv run --frozen python bench/harness/check_forms.py --patients 1
 uv run --frozen python tests/measure.py --patients 30
 ```
+
+## Implementation follow-up
+
+Compared with the original audit above, the production path now correctly fills **1,840 of 7,892 fields (23.3%)** in the first call, up 259. Five of the 520 forms reached full credit without an agent. All five were in development. Correct answers rose from 291 to 391 in development and from 1,290 to 1,449 in the held-out split. The scoring harness recorded zero wrong, unsafe, fabricated or submitted answers across these calls. The same templates have now been used in repeated evaluations. Unseen-site performance remains unmeasured.
+
+| Measure | Audited | Implemented |
+|---|---:|---:|
+| Permutations filled for applicant | 368/800 | 744/800 |
+| Writes for wrong person | 368/1,200 | 0/1,200 |
+| Risk probes still failing | 13 | 0 |
+| Questions across 520 first calls | 8,780 | 8,521 |
+| Result tokens, default | 1,684,709 | 1,378,279 |
+| Result tokens, compact | 1,684,709 (original format) | 705,048 |
+| One question with 1,000 unrelated facts, default | 16,328 | 218 |
+| Four-field CLI, median | 399.37 ms | 380.64 ms |
+| Same form, warm MCP | 39.57 ms | 16.12 ms |
+| Same form, MCP restart | 553.58 ms | 34.90 ms |
+| 20 misses against 2,000 saved answers | 27.45 ms | 0.66 ms |
+
+Compact mode reduced serialized result tokens by 58.1%. Current matching facts remain citable in tables, with expired entries summarized by key and count. Standard output retains the expired details and surrounding fields. Evidence selection is heuristic. The first-call benchmark checks browser values and reply size. It does not measure retrieval recall, final agent quality or billed tokens. Revision hashes vary slightly in token count. The 40% coverage target remains open, especially for later pages, dependent questions and specialist widgets. The 2,000 field permutations are a separate synthetic matrix. The corpus still contains 20 templates. Neither test establishes 100× site coverage.
+
+The shipped text writer took 1.75, 2.82 and 12.07 ms for 5, 25 and 100 fields versus 12.23, 52.80 and 204.78 ms using individual Playwright writes in the same run. Both paths read back every value and the benchmark checks input event delivery. These medians isolate writes with a prepared plan. The faster path is limited to simple text inputs and stops on observed DOM changes. A site may still require trusted events or delay changes beyond observation. Indexed lookup times use the session's no-suggestions setting. The public memory API still supports ranked suggestions.
+
+Run the original reproduction commands for the default API. The original write experiment still uses its test-only prototype. Run the following for the production writer, indexed lookup and the same 520-case corpus with compact replies. Only the last command requires the private synthetic fixture export.
+
+```sh
+FORMMATIC_STRICT=1 scripts/check ci
+uv run --frozen python bench/efficiency.py
+uv run --frozen python bench/efficiency.py --patients 30
+```

@@ -18,7 +18,7 @@ from .apply_form import apply_field, click_next, same
 from .direct import answer_from_record
 from .inspect_form import inspect_form
 from .record import Record
-from .validate import validate
+from .validate import validate, validate_external
 
 _USAGE_KEYS = (
     "model_calls",
@@ -69,9 +69,7 @@ def fill_form(
                 break
             click_next(page)
             after = inspect_form(page)
-            if after.alert or {f.key for f in after.fields} == {
-                f.key for f in schema.fields
-            }:
+            if after.alert or {f.key for f in after.fields} == {f.key for f in schema.fields}:
                 errors.append(after.alert or "Next did not advance")
                 break
             continue
@@ -79,7 +77,16 @@ def fill_form(
             labels[field.key] = field.label or field.question
             fields[field.key] = field
             done[field.key] = {}
-        ask = new
+        ask = [field for field in new if not field.occupied()]
+        review.extend(
+            {
+                "label": labels[f.key],
+                "decision": "needs_review",
+                "reason": "Existing value left unchanged",
+            }
+            for f in new
+            if f.occupied()
+        )
         plan = {}
         if direct:  # a record field code can read needs neither memory nor the mapper; one the validator rejects goes on to them
             for field in ask:
@@ -91,9 +98,7 @@ def fill_form(
             pending = [f for f in ask if f.key not in plan]
             for field, hit in zip(
                 pending,
-                memory.recall(
-                    profile, [_request(f) for f in pending], record=record.data
-                )
+                memory.recall(profile, [_request(f) for f in pending], record=record.data)
                 if pending
                 else [],
             ):
@@ -113,10 +118,8 @@ def fill_form(
         unknown = [f for f in ask if f.key not in plan]
         if unknown and mapper is not None:
             plan.update(mapper(unknown, record))
-        for (
-            field
-        ) in ask:  # in page order, because an answer here may reveal the next question
-            checked = validate(field, plan.get(field.key), record)
+        for field in ask:
+            checked = validate_external(field, plan.get(field.key), record)
             done[field.key] = checked
             if checked["decision"] != "fill":
                 review.append(
@@ -130,9 +133,7 @@ def fill_form(
             try:
                 apply_field(page, field, checked["value"])
             except Exception as error:
-                errors.append(
-                    f"{labels[field.key]}: {str(error).splitlines()[0][:160]}"
-                )
+                errors.append(f"{labels[field.key]}: {str(error).splitlines()[0][:160]}")
                 review.append(
                     {
                         "label": labels[field.key],

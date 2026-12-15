@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
+from datetime import date
+from typing import Any, cast
 
 # Keyword hints for common question wordings. These are only hints: a fact is also
 # surfaced whenever its key (or the keys of a dict value) share a word with the
 # question, so arbitrary fact keys (loan.*, pet.*, travel.*) are never starved.
 ROUTES = [
-    (r"medic|medicine|drug|prescri|regimen|pills?\b", ["medication.active"]),
+    (r"medication|medicine|\bmeds?\b|drug|prescri|regimen|pills?\b", ["medication.active"]),
     (
         r"(medic|medicine|drug).*(past|stopped|previous|former|ever)",
         ["medication.past"],
@@ -124,11 +127,28 @@ def _is_secret(words: set[str]) -> bool:
     )
 
 
-def compact(value):
+def _public(value: Any) -> Any:
     if isinstance(value, dict):
         return {
-            k: v for k, v in value.items() if k not in DROP and v not in (None, [], "")
+            k: _public(v)
+            for k, v in cast(dict[str, Any], value).items()
+            if not _is_secret(_words(k)) and "ssn" not in k.lower()
         }
+    if isinstance(value, list):
+        return [_public(v) for v in cast(list[Any], value)]
+    return value
+
+
+def _status(fact: dict[str, Any]) -> str:
+    until = fact.get("valid_until")
+    if until and str(until)[:10] < date.today().isoformat():
+        return "expired"
+    return fact.get("status", "known")
+
+
+def compact(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: v for k, v in value.items() if k not in DROP and v not in (None, [], "")}
     return value
 
 
@@ -141,6 +161,20 @@ def _words(text: str) -> set[str]:
     return words
 
 
+def _identity_words(questions: list[str]) -> set[str]:
+    wanted_words: set[str] = set()
+    for pattern, extra in [
+        (r"\b(born|age|dob|birthday)\b", {"birth"}),
+        (r"\b(zip|postcode)\b", {"postal"}),
+        (r"\b(town|locality)\b", {"city"}),
+        (r"\b(mobile|telephone|cell)\b", {"phone"}),
+        (r"\b(surname|forename)\b", {"name"}),
+    ]:
+        if any(re.search(pattern, q, re.I) for q in questions):
+            wanted_words.update(extra)
+    return wanted_words
+
+
 class Record:
     def __init__(self, data: dict):
         data = dict(data) if isinstance(data, dict) else {}
@@ -151,13 +185,16 @@ class Record:
             else []
         )
         self.data = data
-        self.base = {}
+        self.base: dict[str, Any] = {}
         for section, value in data.items():
             # Benchmark bookkeeping markers are not facts about the person.
             if section in ("facts", "synthetic_id", "is_synthetic"):
                 continue
             self._flatten(section, value)
-        self.facts = {f["id"]: f for f in data["facts"] if "id" in f}
+        self.by_key: dict[str, list[dict[str, Any]]] = {}
+        for item in cast(list[dict[str, Any]], data["facts"]):
+            self.by_key.setdefault(item["fact_key"], []).append(item)
+        self.facts: dict[str, dict[str, Any]] = {f["id"]: f for f in data["facts"] if "id" in f}
 
     def _flatten(self, prefix: str, value) -> None:
         if isinstance(value, dict):
@@ -173,49 +210,65 @@ class Record:
         elif value not in (None, ""):
             self.base[prefix] = value
 
-    def retrieve(self, questions: list[str]) -> str:
-        """The record lines for these questions. A question no route recognises gets every current fact."""
+    def retrieve(self, questions: list[str], *, scoped: bool = False, grouped: bool = False) -> str:
+        """The record lines for these questions. Scoped mode omits unrelated lines even on unknown questions."""
         keys, unrouted, wanted_words = set(), False, set()
         for question in questions:
-            hits = [
-                route for pattern, route in ROUTES if re.search(pattern, question, re.I)
-            ]
+            hits = [route for pattern, route in ROUTES if re.search(pattern, question, re.I)]
             keys.update(k for route in hits for k in route)
             wanted_words |= _words(question)
             unrouted = unrouted or not (hits or _IDENTITY.search(question))
-        lines = []
+        if scoped:
+            unrouted = False
+            wanted_words.update(_identity_words(questions))
+            wanted_words -= {"detail", "other", "information", "contact", "form", "patient"}
+        expired: Counter[str] = Counter()
+        groups: dict[tuple[str, tuple[str, ...]], list[list[Any]]] = {}
+        lines: list[str] = []
         for path, value in self.base.items():
             words = _words(path.replace(".", " "))
             # Secrets never ride along to a model or agent prompt; code reads those fields itself.
-            if _is_secret(words):
+            if _is_secret(words) or "ssn" in words:
                 continue
-            if _IDENTITY.search(path) or wanted_words & words or unrouted:
+            identity = _IDENTITY.search(path) and not scoped
+            if identity or wanted_words & words or unrouted:
                 lines.append(f"{path} = {value}")
         for fact in self.data.get("facts") or []:
             key = fact["fact_key"]
             key_words = _words(key)
-            if _is_secret(key_words):
+            if _is_secret(key_words) or "ssn" in key_words:
                 continue
             routed = key.startswith(tuple(keys)) if keys else False
             value_words = _fact_words(fact) - key_words - _GENERIC_VALUE_KEYS
             # Generic value keys (name, phone, date) are too common to match on alone; require a key hit or >=2 non-generic tokens.
-            token_hit = (
-                bool(wanted_words & key_words) or len(wanted_words & value_words) >= 2
+            subject_words = (
+                key_words - {"active", "resolved", "past", "history"} if scoped else key_words
             )
+            token_hit = bool(wanted_words & subject_words) or len(wanted_words & value_words) >= 2
             historical = key.startswith(HISTORY) and not routed
             if historical:
                 continue
             if routed or token_hit or unrouted:
                 dates = "".join(
-                    f" {name}={fact[name]}"
-                    for name in ("valid_until",)
-                    if fact.get(name)
+                    f" {name}={fact[name]}" for name in ("valid_until",) if fact.get(name)
                 )
-                status = fact.get("status", "known")
+                status = _status(fact)
+                if grouped and status == "expired":
+                    expired[key] += 1
+                    continue
                 fid = fact.get("id", key)
-                lines.append(
-                    f"{fid} {key} [{status}]{dates} {json.dumps(compact(fact.get('value')), default=str)}"
-                )
+                value = _public(compact(fact.get("value")))
+                header = f"{key} [{status}]{dates}"
+                if grouped and isinstance(value, dict):
+                    obj = cast(dict[str, Any], value)
+                    groups.setdefault((header, tuple(obj)), []).append([fid, *obj.values()])
+                else:
+                    lines.append(f"{fid} {header} {json.dumps(value, default=str)}")
+        lines.extend(
+            f"{header} " + json.dumps([["id", *columns], *rows], separators=(",", ":"))
+            for (header, columns), rows in groups.items()
+        )
+        lines.extend(f"{key} [expired] {count} withheld" for key, count in expired.items())
         return "\n".join(lines)
 
     def cited(self, ref: str) -> tuple[str, str] | None:
@@ -225,9 +278,7 @@ class Record:
             fact = self.facts[ref]
             if _is_secret(_words(fact["fact_key"])):
                 return None
-            return fact.get("status", "known"), json.dumps(
-                fact.get("value"), default=str
-            )
+            return _status(fact), json.dumps(_public(fact.get("value")), default=str)
         matches = [
             str(v)
             for path, v in self.base.items()
@@ -237,7 +288,7 @@ class Record:
         return ("known", " ".join(matches)) if matches else None
 
 
-def _fact_words(fact: dict) -> set[str]:
+def _fact_words(fact: dict[str, Any]) -> set[str]:
     words = _words(fact["fact_key"])
     if isinstance(fact.get("value"), dict):
         for key in fact["value"]:

@@ -16,8 +16,11 @@ import sys
 import tempfile
 import threading
 import time
+from importlib import import_module
 from pathlib import Path
 from unittest import mock
+
+from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -67,18 +70,12 @@ def test_read_active_port_live_and_stale() -> None:
                 == f"ws://127.0.0.1:{live_port}/devtools/browser/live-123"
             )
             assert (
-                browser.reachable(
-                    f"ws://127.0.0.1:{live_port}/devtools/browser/live-123"
-                )
-                is True
+                browser.reachable(f"ws://127.0.0.1:{live_port}/devtools/browser/live-123") is True
             )
         finally:
             srv.close()
 
-        assert (
-            browser.reachable(f"ws://127.0.0.1:{live_port}/devtools/browser/live-123")
-            is False
-        )
+        assert browser.reachable(f"ws://127.0.0.1:{live_port}/devtools/browser/live-123") is False
 
 
 def test_resolve_modes() -> None:
@@ -89,9 +86,7 @@ def test_resolve_modes() -> None:
         srv.listen(5)
         live_port = srv.getsockname()[1]
         try:
-            (profile / "DevToolsActivePort").write_text(
-                f"{live_port}\n/devtools/browser/abc\n"
-            )
+            (profile / "DevToolsActivePort").write_text(f"{live_port}\n/devtools/browser/abc\n")
             fake_dirs = {"chrome": profile, "edge": Path(tmp) / "missing-edge"}
             with mock.patch.object(browser, "user_data_dirs", return_value=fake_dirs):
                 mode, endpoint = browser.resolve(Config(cdp="auto"))
@@ -119,14 +114,10 @@ def test_resolve_modes() -> None:
 
         # After listener stops, auto must NOT fall back to a managed browser: formmatic attaches to the
         # agent's/everyday browser and says so when none is running with remote debugging.
-        with mock.patch.object(
-            browser, "user_data_dirs", return_value={"chrome": profile}
-        ):
+        with mock.patch.object(browser, "user_data_dirs", return_value={"chrome": profile}):
             try:
                 browser.resolve(Config(cdp="auto"))
-                raise AssertionError(
-                    "expected RuntimeError for auto with no everyday browser"
-                )
+                raise AssertionError("expected RuntimeError for auto with no everyday browser")
             except RuntimeError as err:
                 assert "does not start a separate browser" in str(err)
             try:
@@ -178,9 +169,7 @@ class CountingProxy:
                 return
             if b"Upgrade: websocket" in first or b"upgrade: websocket" in first:
                 self.ws_upgrades += 1
-            upstream = socket.create_connection(
-                ("127.0.0.1", self.target_port), timeout=2.0
-            )
+            upstream = socket.create_connection(("127.0.0.1", self.target_port), timeout=2.0)
             upstream.sendall(first)
             client.setblocking(False)
             upstream.setblocking(False)
@@ -289,9 +278,7 @@ def test_mcp_reuses_single_websocket_over_devtools_active_port() -> None:
                 time.sleep(0.1)
             assert active_port_file.exists(), "Chrome did not write DevToolsActivePort"
             lines = [
-                line.strip()
-                for line in active_port_file.read_text().splitlines()
-                if line.strip()
+                line.strip() for line in active_port_file.read_text().splitlines() if line.strip()
             ]
             real_port, ws_path = int(lines[0]), lines[1]
 
@@ -299,9 +286,7 @@ def test_mcp_reuses_single_websocket_over_devtools_active_port() -> None:
             # Point a fake everyday profile's DevToolsActivePort at our counting proxy (where /json/* is 404).
             everyday_profile = root / "everyday-chrome"
             everyday_profile.mkdir()
-            (everyday_profile / "DevToolsActivePort").write_text(
-                f"{proxy.port}\n{ws_path}\n"
-            )
+            (everyday_profile / "DevToolsActivePort").write_text(f"{proxy.port}\n{ws_path}\n")
 
             env = {
                 **os.environ,
@@ -413,13 +398,219 @@ def test_doctor_ok_gating() -> None:
         with (
             mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(root)}),
             mock.patch.object(cli, "load", return_value=cfg),
-            mock.patch.object(browser, "find_everyday_browser", return_value=("chrome", "ws://127.0.0.1:1/x")),
-            mock.patch.object(browser, "resolve", return_value=("everyday:chrome", "ws://127.0.0.1:1/x")),
+            mock.patch.object(
+                browser, "find_everyday_browser", return_value=("chrome", "ws://127.0.0.1:1/x")
+            ),
+            mock.patch.object(
+                browser, "resolve", return_value=("everyday:chrome", "ws://127.0.0.1:1/x")
+            ),
             mock.patch.object(browser, "reachable", return_value=True),
             mock.patch.object(browser, "find_chrome", return_value="/usr/bin/chrome"),
         ):
             rep = cli.doctor()
             assert rep["ok"] is True, rep
+
+
+def test_scoped_filling(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    record.write_text(
+        json.dumps(
+            {
+                "demographics": {"given_name": "Robin", "family_name": "Lane"},
+                "facts": [
+                    {"id": "P1", "fact_key": "pet.breed", "value": "Beagle"},
+                    {"id": "P2", "fact_key": "other.detail", "value": "Unrelated"},
+                ],
+            }
+        )
+    )
+    config = Config(record=str(record))
+    with mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}), sync_playwright() as pw:
+        ctx = pw.chromium.launch()
+        page = ctx.new_page()
+        page.set_content("""
+            <fieldset><legend>Guardian</legend>
+              <label>First name<input id="other"></label>
+            </fieldset>
+            <label>Prénom<input id="self" autocomplete="given-name"></label>
+            <label>Apellido<input id="surname"></label>
+            <label>Last name<input id="conflict" autocomplete="given-name"></label>
+            <label>Pet breed<input id="pet"></label>
+            <label>Credit limit<input type="number" id="amount"></label>
+            <label>First name<input value="Existing" id="prefill"></label>
+        """)
+        flow = session.Session(config, page)
+        reply = flow.read()
+        assert page.input_value("#other") == "", "guardian legend leaked applicant identity"
+        assert page.input_value("#self") == "Robin"
+        assert page.input_value("#surname") == "Lane"
+        assert page.input_value("#conflict") == ""
+        assert page.input_value("#prefill") == "Existing"
+        assert "Beagle" in reply["record"] and "Unrelated" not in reply["record"]
+        other = ctx.new_page()
+        other.set_content("<label>City<input></label>")
+        assert session.Session(config, other).path != flow.path
+        questions = {q["question"]: q["id"] for q in reply["questions"]}
+        page.fill("#pet", "Edited")
+        flow.answer(
+            [
+                {"id": questions["Pet breed"], "value": "Beagle", "evidence": ["P1"]},
+                {"id": questions["Credit limit"], "value": 1900, "evidence": ["P1"]},
+            ]
+        )
+        assert page.input_value("#amount") == ""
+        assert page.input_value("#pet") == "Edited"
+        ctx.close()
+
+
+def test_compact_revision_and_edits(tmp_path: Path) -> None:
+    mcp = import_module("formmatic.mcp")
+    record = tmp_path / "record.json"
+    fact = {"id": "P1", "fact_key": "pet.breed", "value": "Beagle"}
+    record.write_text(json.dumps({"facts": [fact]}))
+    config = Config(record=str(record), memory_db=str(tmp_path / "memory.db"))
+    with (
+        mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}),
+        mock.patch.object(mcp, "load", return_value=config),
+        sync_playwright() as pw,
+    ):
+        ctx = pw.chromium.launch()
+        page = ctx.new_page()
+        page.set_content("<label>Pet breed<input></label>")
+        pool = mock.Mock()
+        pool.page.return_value = page
+        request = mcp.call("fill_form", {"compact": True}, pool)
+        assert set(request) == {"questions", "status", "revision", "record"}
+        batch = {
+            "compact": True,
+            "revision": request["revision"],
+            "answers": [
+                {"id": request["questions"][0]["id"], "value": "Beagle", "evidence": ["P1"]}
+            ],
+        }
+        record.write_text(json.dumps({"facts": [{**fact, "status": "expired"}]}))
+        try:
+            mcp.call("answer_fields", batch, pool)
+        except ValueError as exc:
+            assert "Stale revision" in str(exc)
+        else:
+            raise AssertionError("Expired evidence did not invalidate the plan")
+        assert page.input_value("input") == ""
+        record.write_text(json.dumps({"facts": [fact]}))
+        reply = mcp.call("answer_fields", batch, pool)
+        assert page.input_value("input") == "Beagle"
+        assert "answers" not in reply and reply["filled"]["agent"] == 1
+        assert not reply["errors"] and not reply["needs_review"] and not reply["unconfirmed"]
+        ctx.close()
+
+
+def test_batch_rechecks_changed_subject(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    record.write_text(json.dumps({"demographics": {"given_name": "Robin", "family_name": "Lane"}}))
+    with mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}), sync_playwright() as pw:
+        ctx = pw.chromium.launch()
+        page = ctx.new_page()
+        page.set_content("""
+            <form>
+              <label>First name<input id="first"></label>
+              <fieldset><legend>Applicant</legend>
+                <label>Last name<input id="last"></label>
+              </fieldset>
+            </form>
+            <script>
+              document.addEventListener("input", () => {
+                document.querySelector("legend").textContent = "Guardian";
+              });
+            </script>
+        """)
+        flow = session.Session(Config(record=str(record)), page)
+        reply = flow.read()
+        assert page.input_value("#first") == "Robin" and page.input_value("#last") == ""
+        assert "Guardian" in reply["questions"][0]["question"]
+        assert flow.path.stat().st_mode & 0o777 == 0o600
+        ctx.close()
+
+
+def test_compact_cli_round_trip(tmp_path: Path) -> None:
+    site = tmp_path / "pet.html"
+    site.write_text('<label>Pet breed<input></label><button type="submit">Submit</button>')
+    facts = [
+        {"id": "P1", "fact_key": "pet.breed", "value": {"breed": "Beagle", "pin": "0000"}},
+        {"id": "P2", "fact_key": "pet.breed", "value": "Poodle", "valid_until": "2000-01-01"},
+    ]
+    (tmp_path / "record.json").write_text(json.dumps({"facts": facts}))
+    with sync_playwright() as pw:
+        profile = tmp_path / "chrome"
+        ctx = pw.chromium.launch_persistent_context(profile, args=["--remote-debugging-port=0"])
+        port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
+        env = {
+            k: v for k, v in os.environ.items() if not k.startswith(("FORMMATIC_", "FORM_MEMORY_"))
+        }
+        env.update(FORMMATIC_HOME=str(tmp_path), FORMMATIC_CDP=f"http://127.0.0.1:{port}")
+        command = [sys.executable, "-m", "formmatic"]
+        opened = subprocess.check_output(
+            [*command, "fill", site.as_uri(), "--compact"], env=env, timeout=15
+        )
+        request = json.loads(opened)
+        assert "Poodle" not in request["record"] and "[expired]" in request["record"]
+        assert "0000" not in request["record"]
+        header, rows = json.loads(request["record"].splitlines()[0].split(" ", 2)[2])
+        assert header == ["id", "breed"]
+        ref, value = rows
+        answer = {"id": request["questions"][0]["id"], "value": value, "evidence": [ref]}
+        batch = json.dumps({"revision": request["revision"], "answers": [answer]})
+        reply = subprocess.check_output(
+            [*command, "answer", "-", "--compact"], env=env, input=batch, text=True, timeout=15
+        )
+        assert json.loads(reply)["status"] == "done"
+        assert ctx.pages[0].input_value("input") == "Beagle"
+        ctx.close()
+
+
+def test_typed_record_fields(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    record.write_text(
+        json.dumps(
+            {
+                "demographics": {"given_name": "Robin", "family_name": "Lane"},
+                "facts": [
+                    {"id": "A", "fact_key": "insurance.member_id", "value": "A-3"},
+                    {"id": "B", "fact_key": "education.graduation_year", "value": 2004},
+                    {"id": "C", "fact_key": "vehicle", "value": {"make": "Example"}},
+                    {
+                        "id": "D",
+                        "fact_key": "social.employer",
+                        "value": "Old",
+                        "valid_until": "2000-01-01",
+                    },
+                ],
+            }
+        )
+    )
+    with mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}), sync_playwright() as pw:
+        ctx = pw.chromium.launch()
+        page = ctx.new_page()
+        page.set_content("""
+            <label>Applicant full name<input></label>
+            <label>Graduation year<input type="number"></label>
+            <label>Vehicle make<input></label>
+            <label>Current employer<input></label>
+            <fieldset><legend>Insurance</legend><label>Member ID<input></label></fieldset>
+            <fieldset><legend>Guardian</legend><label>Full name<input></label></fieldset>
+        """)
+        session.Session(Config(record=str(record)), page).read()
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            "Robin Lane",
+            "2004",
+            "Example",
+            "",
+            "A-3",
+            "",
+        ]
+        ctx.close()
 
 
 if __name__ == "__main__":

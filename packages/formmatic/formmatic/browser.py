@@ -99,13 +99,9 @@ def _tcp_open(host: str, port: int, timeout: float = 0.5) -> bool:
 
 def read_active_port(path: Path) -> str | None:
     """Read Chrome's DevToolsActivePort file and verify the port is actually listening."""
-    port_file = (
-        path if path.name == "DevToolsActivePort" else path / "DevToolsActivePort"
-    )
+    port_file = path if path.name == "DevToolsActivePort" else path / "DevToolsActivePort"
     try:
-        lines = [
-            line.strip() for line in port_file.read_text().splitlines() if line.strip()
-        ]
+        lines = [line.strip() for line in port_file.read_text().splitlines() if line.strip()]
     except OSError:
         return None
     if not lines:
@@ -146,9 +142,7 @@ def find_chrome(config: Config) -> str | None:
     if config.chrome:
         return config.chrome
     for candidate in CANDIDATES.get(sys.platform, CANDIDATES["linux"]):
-        found = shutil.which(candidate) or (
-            candidate if Path(candidate).exists() else None
-        )
+        found = shutil.which(candidate) or (candidate if Path(candidate).exists() else None)
         if found:
             return found
     try:  # Playwright's own Chromium, if `playwright install chromium` was run
@@ -292,11 +286,7 @@ def _flagged(page) -> bool:
 
 
 def _matches(page_url: str, wanted: str) -> bool:
-    return (
-        page_url == wanted
-        or page_url.startswith(wanted)
-        or wanted.rstrip("/") == page_url.rstrip("/")
-    )
+    return page_url == wanted or wanted.rstrip("/") == page_url.rstrip("/")
 
 
 def _select_page(browser, url: str | None = None, *, navigate: bool = False):
@@ -317,15 +307,19 @@ def _select_page(browser, url: str | None = None, *, navigate: bool = False):
             page = (
                 page
                 or next((p for p in pages if p.url == "about:blank"), None)
-                or (
-                    browser.contexts[0] if browser.contexts else browser.new_context()
-                ).new_page()
+                or (browser.contexts[0] if browser.contexts else browser.new_context()).new_page()
             )
             page.goto(url, wait_until="domcontentloaded")
-            try:
-                page.wait_for_load_state("networkidle", timeout=3000)
-            except Exception:
-                pass
+            page.wait_for_function(
+                """() => {
+                    const controls = 'input,select,textarea,iframe,[role=radiogroup]';
+                    return [...document.querySelectorAll(controls)]
+                      .some(e => e.getClientRects().length) ||
+                      [...document.querySelectorAll('*')]
+                        .some(e => e.shadowRoot?.querySelector(controls));
+                }""",
+                timeout=5000,
+            )
     else:
         if not shown:
             raise RuntimeError("no form is open. Give the form's URL.")

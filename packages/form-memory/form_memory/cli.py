@@ -12,6 +12,7 @@
 Input files are JSON: a list of fields, or an object with "fields" or "answers" (a fill report works as is).
 FORM_MEMORY_DB, FORM_MEMORY_PROFILE and FORM_MEMORY_RECORD set defaults. Output is always JSON.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -19,15 +20,18 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from .store import FormMemory
 
 
-def _items(args, key: str) -> list[dict]:
+def _items(args: argparse.Namespace, key: str) -> list[dict[str, Any]]:
     if args.label:
         item = {"label": args.label, "context": args.context or ""}
         if key == "answers":
-            item.update(value=_value(args.value), evidence=args.evidence or [], decision=args.decision)
+            item.update(
+                value=_value(args.value), evidence=args.evidence or [], decision=args.decision
+            )
         else:
             item["options"] = args.options or []
         return [item]
@@ -47,28 +51,42 @@ def _value(text):
         return text
 
 
-def _record(args) -> dict | None:
+def _record(args: argparse.Namespace) -> dict[str, Any] | None:
     path = args.record or os.environ.get("FORM_MEMORY_RECORD")
     return json.loads(Path(path).read_text()) if path else None
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="form-memory", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--db", default=None, help="memory file (default $FORM_MEMORY_DB or ~/.local/share/form-memory/memory.db)")
+    ap = argparse.ArgumentParser(
+        prog="form-memory",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument(
+        "--db",
+        default=None,
+        help="memory file (default $FORM_MEMORY_DB or ~/.local/share/form-memory/memory.db)",
+    )
     sub = ap.add_subparsers(dest="command", required=True)
     for name in ("recall", "remember", "forget", "list"):
         p = sub.add_parser(name)
         p.add_argument("--profile", default=os.environ.get("FORM_MEMORY_PROFILE", "default"))
         if name in ("recall", "remember"):
             p.add_argument("file", nargs="?")
-            p.add_argument("--record", help="the person's record (JSON), so cited facts can be checked")
+            p.add_argument(
+                "--record", help="the person's record (JSON), so cited facts can be checked"
+            )
         if name in ("recall", "remember", "forget"):
             p.add_argument("--label")
             p.add_argument("--context", default="")
         if name == "recall":
             p.add_argument("--options", nargs="*")
-            p.add_argument("--fuzzy", action="store_true", help="also accept near-identical wording")
-            p.add_argument("--strict", action="store_true", help="only the exact same question and context")
+            p.add_argument(
+                "--fuzzy", action="store_true", help="also accept near-identical wording"
+            )
+            p.add_argument(
+                "--strict", action="store_true", help="only the exact same question and context"
+            )
         if name == "remember":
             p.add_argument("--value")
             p.add_argument("--evidence", nargs="*")
@@ -80,15 +98,20 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "mcp":
         from .mcp_server import serve
+
         serve(args.db)
         return
     with FormMemory(args.db) as memory:
         if args.command == "recall":
             level = "exact" if args.strict else "fuzzy" if args.fuzzy else "canonical"
-            results = memory.recall(args.profile, _items(args, "fields"), record=_record(args), level=level)
+            results = memory.recall(
+                args.profile, _items(args, "fields"), record=_record(args), level=level
+            )
             out = {"hits": sum(r["status"] == "hit" for r in results), "results": results}
         elif args.command == "remember":
-            out = memory.remember(args.profile, _items(args, "answers"), record=_record(args), source=args.source)
+            out = memory.remember(
+                args.profile, _items(args, "answers"), record=_record(args), source=args.source
+            )
         elif args.command == "forget":
             out = {"forgotten": memory.forget(args.profile, args.label, args.context)}
         elif args.command == "list":

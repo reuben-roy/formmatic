@@ -15,13 +15,17 @@ import hashlib
 import json
 import re
 import time
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Any
 
-from fill_tools.apply_form import apply_field, click_next, same
-from fill_tools.direct import answer_from_record
-from fill_tools.inspect_form import inspect_form
+from fill_tools.apply_form import apply_batch, apply_field, click_next, same, wait_for_reveal
+from fill_tools.direct import answer_from_record, other_person
+from fill_tools.inspect_form import Field, FormSchema, inspect_form
 from fill_tools.record import Record
-from fill_tools.validate import validate
+from fill_tools.validate import validate, validate_external
 from form_memory.text import refuse_reason
+from playwright.sync_api import Page
 
 from . import record as record_file
 from .config import Config
@@ -32,7 +36,7 @@ ANSWER_SHAPE = (
 )
 
 
-def _request(field) -> dict:
+def _request(field: Field) -> dict[str, Any]:
     label = field.label or field.question
     context = " / ".join(
         p for p in (field.section, field.question, field.group) if p and p != label
@@ -49,7 +53,7 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")
 
 
-def _fact_key(field) -> str:
+def _fact_key(field: Field) -> str:
     """A clean record key for a field: a common alias when the label is one, else `section.label`."""
     label = _slug(field.label or field.question)
     if label in record_file.ALIASES:
@@ -58,17 +62,30 @@ def _fact_key(field) -> str:
     return f"{section}.{label}" if section and section != label else label
 
 
+Data = dict[str, Any]
+Action = tuple[Field, Data, str]
+
+
 class Session:
-    def __init__(self, config: Config, page, memory=None):
+    def __init__(self, config: Config, page: Page, memory: Any = None, *, compact: bool = False):
+        self.compact = compact
         self.config, self.page, self.memory = config, page, memory
         self.record = Record(record_file.load(config.record))
-        key = hashlib.sha256(page.url.split("#")[0].encode()).hexdigest()[:16]
-        self.path = config.sessions / f"{key}.json"
+        self.path = self._session_path()
         self.state = self._load()
+
+    def _session_path(self) -> Path:
+        document = self.page.evaluate("""() => {
+          window.__formmatic = true;
+          return window.__ffDocument ||= Array.from(crypto.getRandomValues(new Uint32Array(4)));
+        }""")
+        scope = json.dumps([self.config.profile, str(self.config.record), self.page.url, document])
+        key = hashlib.sha256(scope.encode()).hexdigest()[:32]
+        return self.config.sessions / f"{key}.json"
 
     # -- state ------------------------------------------------------------------------------------------------------
 
-    def _load(self) -> dict:
+    def _load(self) -> Data:
         fresh = {
             "url": self.page.url,
             "started": time.time(),
@@ -84,28 +101,24 @@ class Session:
             "questions_asked": 0,
             "steps": 0,
         }
-        # A flag on the page itself: a reload or a new tab loses it along with whatever was typed, and the old state with it.
-        seen = self.page.evaluate(
-            "() => { const seen = !!window.__formmatic; window.__formmatic = true; return seen; }"
-        )
-        if seen and self.path.exists():
-            state = json.loads(self.path.read_text())
-            if state.get("url") == self.page.url:
-                return state
+        if self.path.exists():
+            return json.loads(self.path.read_text())
         return fresh
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.path.write_text(json.dumps(self.state, default=str))
+        with NamedTemporaryFile(dir=self.path.parent, mode="w", delete=False) as out:
+            json.dump(self.state, out, default=str)
+        Path(out.name).replace(self.path)
 
     def reset(self) -> None:
         self.path.unlink(missing_ok=True)
-        self.page.evaluate("() => { window.__formmatic = false; }")
+        self.page.evaluate("() => { window.__ffEdits = new WeakMap(); }")
         self.state = self._load()
 
     # -- the loop ---------------------------------------------------------------------------------------------------
 
-    def _capture_user_answers(self, schema) -> None:
+    def _capture_user_answers(self, schema: FormSchema) -> None:
         """Keep what the person typed into a field that was left for them: save it to their record and memory.
 
         Only fields held as needs_user_input, or needs_review with no value of ours, are looked at, so nothing formmatic
@@ -117,6 +130,9 @@ class Session:
             held = self.state["done"].get(field.key)
             if (
                 not held
+                or not field.edited
+                or other_person(field)
+                or held.get("preserved")
                 or held.get("decision") not in ("needs_user_input", "needs_review")
                 or held.get("value") not in (None, "", [])
             ):
@@ -125,15 +141,11 @@ class Session:
             if field.type == "repeat" or value in (None, "", [], False):
                 continue
             label = self.state["labels"].get(field.key) or field.label or field.question
-            context = " / ".join(
-                p for p in (field.section, field.question, field.group) if p
-            )
+            context = " / ".join(p for p in (field.section, field.question, field.group) if p)
             if refuse_reason(label, context):
                 continue
             try:
-                saved = record_file.set_fact(
-                    self.config.record, _fact_key(field), value
-                )
+                saved = record_file.set_fact(self.config.record, _fact_key(field), value)
             except (OSError, ValueError):
                 continue
             self.record = Record(record_file.load(self.config.record))
@@ -168,7 +180,7 @@ class Session:
         if taken:
             self._save()
 
-    def read(self) -> dict:
+    def read(self) -> Data:
         self.state["by"].setdefault("user", 0)
         for _ in range(30):
             schema = inspect_form(self.page)
@@ -178,14 +190,17 @@ class Session:
             new = [
                 f
                 for f in schema.fields
-                if f.key not in self.state["done"]
-                and f.key not in self.state["pending"]
+                if f.key not in self.state["done"] and f.key not in self.state["pending"]
             ]
             if not new and not pending:
                 if not schema.has_next:
                     return self._finish(schema)
+                if self.state["errors"] or self._unconfirmed(schema):
+                    self.state["errors"].append("Stopped before Next because a value changed")
+                    return self._finish(schema)
                 click_next(self.page)
                 self.state["steps"] += 1
+                self.path = self._session_path()
                 after = inspect_form(self.page)
                 if after.alert or {f.key for f in after.fields} == set(fields):
                     self.state["errors"].append(after.alert or "Next did not advance")
@@ -193,26 +208,32 @@ class Session:
                 continue
             if not new:
                 return self._questions(fields)
-            if not self._settle(
-                new
-            ):  # everything new was filled by code; look again for what that revealed
+            wrote = self._settle(new)
+            if wrote and schema.dormant and not schema.has_next and not self.state["pending"]:
+                wait_for_reveal(self.page)
+            if not wrote and any(
+                f.key not in self.state["done"] and f.key not in self.state["pending"] for f in new
+            ):
                 continue
-            return self._questions({f.key: f for f in inspect_form(self.page).fields})
+            if not wrote and self.state["pending"]:
+                return self._questions(fields)
         self.state["errors"].append("stopped after 30 rounds")
         return self._finish(inspect_form(self.page))
 
-    def _settle(self, new: list) -> bool:
-        """Fill what code can among these new fields; queue the rest for the agent. True when any were queued."""
-        ask = []
+    def _settle(self, new: list[Field]) -> bool:
+        hits: dict[str, tuple[Data, str]] = {}
+        rest: list[Field] = []
         for field in new:
             self.state["labels"][field.key] = field.label or field.question
-            ask.append(field)
-        hits = {}
-        for field in ask:
+            if field.occupied():
+                self._preserve(field)
+                continue
             answer = answer_from_record(field, self.record)
-            if answer and validate(field, answer, self.record)["decision"] == "fill":
-                hits[field.key] = (answer, "record")
-        rest = [f for f in ask if f.key not in hits]
+            checked = validate(field, answer, self.record) if answer else None
+            if checked and checked["decision"] == "fill":
+                hits[field.key] = checked, "record"
+            else:
+                rest.append(field)
         if self.memory is not None and rest:
             for field, hit in zip(
                 rest,
@@ -220,32 +241,85 @@ class Session:
                     self.config.profile,
                     [_request(f) for f in rest],
                     record=self.record.data,
+                    suggest=False,
                 ),
+                strict=True,
             ):
                 if hit["status"] == "hit":
-                    hits[field.key] = (
-                        {
-                            "decision": hit["decision"],
-                            "value": hit["value"],
-                            "evidence_fact_ids": hit["evidence"],
-                            "reason": f"remembered ({hit['match']} match)",
-                        },
-                        "memory",
-                    )
-        queued = False
-        for field in ask:  # in page order: an answer can reveal the next question
+                    answer = {
+                        "decision": hit["decision"],
+                        "value": hit["value"],
+                        "evidence_fact_ids": hit["evidence"],
+                        "reason": f"remembered ({hit['match']} match)",
+                    }
+                    hits[field.key] = validate_external(field, answer, self.record), "memory"
+        plan: list[Action] = []
+        for field in new:
             if field.key in hits:
-                answer, source = hits[field.key]
-                self._apply(field, answer, source)
-            else:
+                checked, source = hits[field.key]
+                plan.append((field, checked, source))
+            elif field.key not in self.state["done"]:
                 self.state["pending"][field.key] = f"q{self.state['next_id']}"
                 self.state["next_id"] += 1
-                queued = True
-        self._save()
-        return queued
+        return bool(self._execute(plan))
 
-    def _apply(self, field, answer: dict, source: str) -> bool:
-        checked = validate(field, answer, self.record)
+    def _preserve(self, field: Field) -> None:
+        self.state["done"][field.key] = {"decision": "preserved", "preserved": True}
+        self.state["needs_review"].append(
+            {
+                "label": field.label,
+                "decision": "needs_review",
+                "reason": "Existing value left unchanged",
+            }
+        )
+
+    def _still_current(self, remaining: list[Action]) -> bool:
+        current = {f.key: f for f in inspect_form(self.page).fields}
+        return all(
+            field.key in current and current[field.key] == field for field, _, _ in remaining
+        )
+
+    def _execute(self, plan: list[Action]) -> list[str]:
+        applied: list[str] = []
+        i = 0
+        while i < len(plan):
+            field, checked, source = plan[i]
+            end = i
+            while end < len(plan):
+                item, data, _ = plan[end]
+                if (
+                    not item.plain
+                    or item.frame != field.frame
+                    or data["decision"] != "fill"
+                    or not isinstance(data["value"], str)
+                ):
+                    break
+                end += 1
+            if end - i > 1:
+                results = apply_batch(self.page, [(f, d["value"]) for f, d, _ in plan[i:end]])
+                for offset, ok in enumerate(results):
+                    action = plan[i + offset]
+                    if self._apply(*action, written=ok):
+                        applied.append(action[0].key)
+                if len(results) < end - i:
+                    break
+                i = end
+            else:
+                if self._apply(field, checked, source):
+                    applied.append(field.key)
+                i += 1
+            if (
+                i < len(plan)
+                and checked["decision"] == "fill"
+                and not self._still_current(plan[i:])
+            ):
+                break
+        return applied
+
+    def _apply(
+        self, field: Field, checked: Data, source: str, *, written: bool | None = None
+    ) -> bool:
+        self.state["pending"].pop(field.key, None)
         label = self.state["labels"].get(field.key) or field.label or field.question
         if checked["decision"] != "fill":
             self.state["done"][field.key] = checked
@@ -260,7 +334,10 @@ class Session:
                 self.state["by"]["memory"] += 1
             return False
         try:
-            apply_field(self.page, field, checked["value"])
+            if written is False:
+                raise ValueError("Batch readback changed during editing")
+            if written is None:
+                apply_field(self.page, field, checked["value"])
         except Exception as error:
             self.state["errors"].append(f"{label}: {str(error).splitlines()[0][:160]}")
             self.state["done"][field.key] = {**checked, "decision": "needs_review"}
@@ -288,13 +365,31 @@ class Session:
         self.state["by"][source] += 1
         return True
 
-    def answer(self, answers: list[dict]) -> dict:
+    def _revision(self, fields: dict[str, Field]) -> str:
+        snapshot = [(key, f.public(), f.value) for key, f in fields.items()]
+        data = [
+            self.path.name,
+            self.state["started"],
+            self.state["pending"],
+            snapshot,
+            self.record.data,
+        ]
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:20]
+
+    def answer(self, answers: list[Data], *, revision: str | None = None) -> Data:
+        self.record = Record(record_file.load(self.config.record))
         schema = inspect_form(self.page)
         fields = {f.key: f for f in schema.fields}
+        if self.path != self._session_path() or (
+            revision is not None and revision != self._revision(fields)
+        ):
+            raise ValueError("Stale revision. Read the form again before answering.")
         by_id = {qid: key for key, qid in self.state["pending"].items()}
-        given = {}
+        given: dict[str, Data] = {}
         for item in answers:
             key = by_id.get(str(item.get("id") or item.get("field_key")))
+            if revision is not None and (key not in fields or key in given):
+                raise ValueError("Unknown or duplicate question ID")
             if key:
                 given[key] = {
                     "decision": item.get("decision", "fill"),
@@ -304,24 +399,29 @@ class Session:
                     or [],
                     "reason": item.get("reason") or "",
                 }
-        applied = []
-        for field in schema.fields:  # page order
+        plan: list[Action] = []
+        for field in schema.fields:
             if field.key not in given:
                 continue
-            del self.state["pending"][field.key]
-            if self._apply(field, given[field.key], "agent"):
-                applied.append(field.key)
-            elif given[field.key]["decision"] == "needs_user_input":
-                self.state["done"][field.key]["request"] = _request(field)
+            if field.occupied():
+                self.state["pending"].pop(field.key)
+                self._preserve(field)
+                continue
+            checked = validate_external(field, given[field.key], self.record)
+            if checked["decision"] == "needs_user_input":
+                checked["request"] = _request(field)
+            plan.append((field, checked, "agent"))
+        applied = self._execute(plan)
+        if applied and schema.dormant and not schema.has_next:
+            wait_for_reveal(self.page)
         gone = [k for k in given if k not in fields]
         for key in gone:  # a question the page removed after an earlier answer
             self.state["pending"].pop(key, None)
             self.state["done"][key] = {"decision": "skipped"}
         self._remember(applied, given)
-        self._save()
         return self.read()
 
-    def _remember(self, applied: list[str], given: dict) -> None:
+    def _remember(self, applied: list[str], given: Data) -> None:
         """Keep the agent's answers that read back from the page, and its checked "the record has no answer"."""
         if self.memory is None:
             return
@@ -346,13 +446,11 @@ class Session:
             elif checked["decision"] == "needs_user_input":
                 keep.append({**checked["request"], "decision": "needs_user_input"})
         if keep:
-            self.memory.remember(
-                self.config.profile, keep, record=self.record.data, source="model"
-            )
+            self.memory.remember(self.config.profile, keep, record=self.record.data, source="model")
 
     # -- what the agent sees ----------------------------------------------------------------------------------------
 
-    def _questions(self, fields: dict) -> dict:
+    def _questions(self, fields: dict[str, Field]) -> Data:
         rows, asked, sections = [], [], set()
         for key, qid in self.state["pending"].items():
             field = fields.get(key)
@@ -369,40 +467,49 @@ class Session:
             self.state["questions_asked"], self.state["next_id"] - 1
         )
         self._save()
+        result: Data = {
+            "status": "needs_answers",
+            "revision": self._revision(fields),
+            "questions": rows,
+            "record": self.record.retrieve(asked, scoped=True, grouped=self.compact),
+        }
+        if self.compact:
+            if "[expired]" in result["record"]:
+                result["detail"] = (
+                    "Expired facts cannot be cited. Read without compact for details."
+                )
+            return result
         # Every field of the sections asked about, so each answer fits its place: no city in "Current address" when City has its own field.
         layout = {
-            s or "(form)": [
-                f.label or f.question for f in fields.values() if f.section == s
-            ]
+            s or "(form)": [f.label or f.question for f in fields.values() if f.section == s]
             for s in sections
         }
         return {
-            "status": "needs_answers",
+            **result,
             "filled_so_far": dict(self.state["by"]),
-            "questions": rows,
             "form_fields": layout,
-            "record": self.record.retrieve(asked),
-            "note": "The other fields are already filled on the page. Do not reload or navigate the page, or those values are lost: "
-            "answer these questions with answer_fields.",
-            "how_to_answer": "Answer every question from the record lines only, citing the id or path at the start of each line you use. "
-            "form_fields shows the other fields beside each question: give each field only what it asks for. "
-            "Copy an option exactly where options are given. If the record has no answer use decision needs_user_input; "
-            "if a fact is conflicted or expired use needs_review. "
-            "Sign-off, consent and staff-only fields belong to the person: answer needs_user_input for them unless the person has told you to fill them. "
-            "Then call answer with: " + ANSWER_SHAPE,
+            "note": "Stay on this page. Send one answer_fields batch.",
+            "how_to_answer": (
+                "Cite record IDs or paths. Copy exact options. Use needs_user_input for missing "
+                "facts and reserved decisions without permission, needs_review for uncertainty. "
+                "Example: " + ANSWER_SHAPE
+            ),
         }
 
-    def _finish(self, schema) -> dict:
+    def _unconfirmed(self, schema: FormSchema) -> list[str]:
         final = {f.key: f for f in schema.fields}
-        unconfirmed = [
+        return [
             self.state["labels"].get(k, k)
             for k, c in self.state["done"].items()
             if c.get("decision") == "fill"
             and k in final
             and not same(final[k], c["value"], final[k].value)
         ]
+
+    def _finish(self, schema: FormSchema) -> Data:
+        unconfirmed = self._unconfirmed(schema)
         report = {
-            "status": "done",
+            "status": "incomplete" if unconfirmed or self.state["errors"] else "done",
             "answers": self.state["answers"],
             "needs_review": self.state["needs_review"],
             "blocked": self.state["blocked"],
@@ -415,6 +522,9 @@ class Session:
             "next": "Nothing was submitted. Show the person the needs_review items; they review and submit.",
         }
         self._save()
+        if self.compact:
+            for key in ("answers", "questions_for_agent", "seconds", "next"):
+                report.pop(key)
         return report
 
 

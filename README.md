@@ -20,6 +20,16 @@ formmatic works inside the browser your agent is already using — any Chromium 
 
 Your record and remembered answers stay in one local folder (SQLite plus a JSON file, readable only by you). No account, no server, no extra API key: the agent you already use does the thinking.
 
+### Scripting a step
+
+Use one persistent MCP process for repeated calls. Pass `compact: true` to `fill_form` and `answer_fields`, or use `formmatic fill URL --compact` and `formmatic answer - --compact`. Send all answers for the current step together. Include the returned `revision` in the answer object so an edit, changed record, different tab or changed question invalidates the batch before any write.
+
+```json
+{"revision":"<from the last read>","answers":[{"id":"q1","decision":"fill","value":"Beagle","evidence":["P1"]}]}
+```
+
+A stale revision requires another read and a fresh batch. Existing JSON lists are still accepted without this guard. Compact replies omit the instructions, layout, and completed values. A grouped record line contains its key, status and a table. The first row names the columns, with a citation ID first in each data row. Expired facts appear as counts. Read again without compact mode for the full scoped report. If a reply says `incomplete`, stop and inspect `errors` and `unconfirmed` with the person. Always check `needs_review` before handoff.
+
 ## What is in this repository
 
 | Path | What it is |

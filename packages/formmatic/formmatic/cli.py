@@ -19,6 +19,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 from . import __version__, record
 from .config import load
@@ -109,9 +110,7 @@ def main(argv: list[str] | None = None) -> None:
         default=[],
         help="default: every harness found on this machine",
     )
-    s.add_argument(
-        "--data-dir", help="where the memory, record and browser profile live"
-    )
+    s.add_argument("--data-dir", help="where the memory, record and browser profile live")
     s.add_argument("--profile", help="whose answers these are (default: me)")
     s.add_argument(
         "--cdp",
@@ -127,6 +126,10 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("url", nargs="?")
     f.add_argument("--restart", action="store_true")
     a = sub.add_parser("answer")
+    for command in (a, f):
+        command.add_argument(
+            "--compact", action="store_true", help="Omit instructions, layout and completed values"
+        )
     a.add_argument("file", help="JSON list of answers, or - for stdin")
     a.add_argument("--url")
     t = sub.add_parser("fact")
@@ -162,20 +165,19 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "fill":
             stack, session = _session(args.url, args.restart)
             with stack:
+                session.compact = args.compact
                 _print(session.read())
         elif args.command == "answer":
             answers = json.loads(
                 sys.stdin.read() if args.file == "-" else Path(args.file).read_text()
             )
+            envelope: dict[str, Any] = (
+                {"answers": answers} if isinstance(answers, list) else cast(dict[str, Any], answers)
+            )
             stack, session = _session(args.url)
             with stack:
-                _print(
-                    session.answer(
-                        answers
-                        if isinstance(answers, list)
-                        else answers.get("answers", [])
-                    )
-                )
+                session.compact = args.compact
+                _print(session.answer(envelope["answers"], revision=envelope.get("revision")))
         elif args.command == "fact":
             _print(record.set_fact(load().record, args.key, args.value, args.status))
         elif args.command == "record":
@@ -185,9 +187,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "install-browser":
             import subprocess
 
-            done = subprocess.run(
-                [sys.executable, "-m", "playwright", "install", "chromium"]
-            )
+            done = subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"])
             _print({"installed": done.returncode == 0})
         elif args.command == "browser":
             from .browser import start
