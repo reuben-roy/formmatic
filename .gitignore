@@ -15,3 +15,5 @@ node_modules/
 /bench/results*.jsonl
 !/bench/results_ablation.jsonl
 /build/
+
+/.checks/

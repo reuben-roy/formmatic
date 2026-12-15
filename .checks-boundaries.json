@@ -1,0 +1,51 @@
+{
+  "rules": [
+    {
+      "name": "production-tests",
+      "from": [
+        "packages/*/formmatic/**",
+        "packages/*/form_memory/**",
+        "packages/*/fill_tools/**"
+      ],
+      "exclude": [
+        "**/test/**",
+        "**/tests/**",
+        "**/__tests__/**",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/test_*.py"
+      ],
+      "forbid": [
+        "tests",
+        "tests/*",
+        "test/*",
+        "**/__tests__/**",
+        "**/tests/**",
+        "vitest",
+        "@jest/globals",
+        "pytest",
+        "bench",
+        "bench/**",
+        "passports",
+        "score",
+        "check_forms"
+      ],
+      "message": "Keep benchmark records, gold answers and tests out of the product."
+    },
+    {
+      "name": "memory",
+      "from": [
+        "packages/form-memory/form_memory/**"
+      ],
+      "forbid": [
+        "playwright",
+        "playwright/**",
+        "fill_tools",
+        "fill_tools/**",
+        "formmatic",
+        "formmatic/**"
+      ],
+      "message": "Memory must work without a browser or the application."
+    }
+  ]
+}

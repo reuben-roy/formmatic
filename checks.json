@@ -1,0 +1,222 @@
+{
+  "checks": [
+    {
+      "id": "no-new-comments",
+      "tier": "commit",
+      "run": "scripts/checks/no-new-comments",
+      "rules": [
+        {
+          "rule": "New code carries no comments except tool directives and comments citing an external constraint's URL.",
+          "layer": "lint",
+          "canary": {
+            "path": "__canary__.js",
+            "content": "// narrates the next line\nexport const canary = 1;\n",
+            "expect": "new comment"
+          }
+        }
+      ]
+    },
+    {
+      "id": "no-unsolicited-markdown",
+      "tier": "commit",
+      "run": "scripts/checks/no-unsolicited-markdown",
+      "rules": [
+        {
+          "rule": "No unsolicited markdown files outside approved docs and agent directories.",
+          "layer": "lint",
+          "canary": {
+            "path": "__canary_notes__.md",
+            "content": "# scratch note\n",
+            "expect": "unsolicited markdown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "baseline-ratchet",
+      "tier": "commit",
+      "run": "scripts/checks/baseline-ratchet",
+      "rules": [
+        {
+          "rule": "Configured baseline counts stay within their approved limits.",
+          "layer": "lint",
+          "canary": {
+            "path": ".checks-baselines.canary.json",
+            "content": "{\"baselines\": [{\"name\": \"canary\", \"glob\": \"checks.json\", \"pattern\": \"checks\", \"max\": 0}]}\n",
+            "expect": "exceeded max"
+          }
+        }
+      ]
+    },
+    {
+      "id": "secrets",
+      "tier": "commit",
+      "run": "scripts/checks/secrets",
+      "rules": [
+        {
+          "rule": "The secret scanner found no exposed credentials.",
+          "layer": "security"
+        }
+      ]
+    },
+    {
+      "id": "shellcheck",
+      "tier": "push",
+      "run": "scripts/checks/shellcheck",
+      "rules": [
+        {
+          "rule": "Zsh scripts parse and supported shells pass ShellCheck.",
+          "layer": "lint",
+          "canary": {
+            "path": "__canary__.sh",
+            "content": "#!/bin/sh\necho $1\n",
+            "expect": "SC2086"
+          }
+        }
+      ]
+    },
+    {
+      "id": "actionlint",
+      "tier": "push",
+      "run": "scripts/checks/actionlint",
+      "rules": [
+        {
+          "rule": "GitHub workflow files are valid.",
+          "layer": "lint",
+          "canary": {
+            "path": ".github/workflows/__canary__.yml",
+            "content": "on: push\njobs:\n  canary:\n    steps:\n      - run: true\n",
+            "expect": "runs-on"
+          }
+        }
+      ]
+    },
+    {
+      "id": "boundary",
+      "tier": "commit",
+      "run": "scripts/checks/boundary",
+      "rules": [
+        {
+          "rule": "Product code cannot import the benchmark or test helpers.",
+          "layer": "boundary",
+          "canary": {
+            "path": "packages/formmatic/formmatic/agent_ready_boundary_probe.py",
+            "content": "import bench.harness.score\n",
+            "expect": "forbidden import"
+          }
+        },
+        {
+          "rule": "Memory stays independent of browsers.",
+          "layer": "boundary",
+          "canary": {
+            "path": "packages/form-memory/form_memory/browser_probe.py",
+            "content": "from playwright.sync_api import Page\n",
+            "expect": "forbidden import"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ruff",
+      "tier": "commit",
+      "run": "uv run --frozen scripts/checks/debt ruff",
+      "rules": [
+        {
+          "rule": "Ruff lint findings stay within the recorded limits for each file and rule.",
+          "layer": "lint",
+          "canary": {
+            "path": "tests/__canary__.py",
+            "content": "import os\n",
+            "expect": "F401"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ruff-format",
+      "tier": "commit",
+      "run": "uv run --frozen scripts/checks/debt ruff-format",
+      "rules": [
+        {
+          "rule": "Ruff formatting findings stay within the recorded limits for each file and rule.",
+          "layer": "format",
+          "canary": {
+            "path": "tests/__canary__.py",
+            "content": "canary=1\n",
+            "expect": "__canary__.py"
+          }
+        }
+      ]
+    },
+    {
+      "id": "basedpyright",
+      "tier": "push",
+      "run": "uv run --frozen scripts/checks/debt basedpyright",
+      "rules": [
+        {
+          "rule": "Strict type findings stay within the recorded limits for each file and rule.",
+          "layer": "types",
+          "canary": {
+            "path": "tests/__canary__.py",
+            "content": "canary: int = \"not a number\"\n",
+            "expect": "__canary__.py"
+          }
+        }
+      ]
+    },
+    {
+      "id": "python-health",
+      "tier": "commit",
+      "run": "uv run --frozen scripts/checks/debt python-health",
+      "rules": [
+        {
+          "rule": "Python health findings stay within the recorded limits for each file and rule.",
+          "layer": "lint",
+          "canary": {
+            "path": "tests/__health_probe__.py",
+            "content": "def _unused_probe():\n    return 42\n",
+            "expect": "Unused private definition _unused_probe"
+          }
+        }
+      ]
+    },
+    {
+      "id": "pytest",
+      "tier": "push",
+      "run": "uv run --frozen pytest -q",
+      "rules": [
+        {
+          "rule": "Direct answers, memory, browser attachment and all four browser scripts pass. Benchmark package pins and JavaScript syntax are checked.",
+          "layer": "test",
+          "canary": {
+            "path": "packages/form-memory/tests/test_agent_ready_canary.py",
+            "content": "def test_canary() -> None:\n    assert 1 == 2\n",
+            "expect": "test_canary"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wheel",
+      "tier": "ci",
+      "run": "uv build --wheel --out-dir .checks/wheels",
+      "rules": [
+        {
+          "rule": "Build the installable Python wheel.",
+          "layer": "build"
+        }
+      ]
+    },
+    {
+      "id": "scenarios",
+      "tier": "ci",
+      "run": "uv run --frozen pytest -q -s tests/test_limits.py tests/test_scenarios.py",
+      "rules": [
+        {
+          "rule": "Reject missing evidence, preserve the submit boundary and measure known gaps and prototype coverage against a fixed baseline.",
+          "layer": "verify"
+        }
+      ]
+    }
+  ]
+}

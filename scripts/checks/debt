@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Reject increases per file and rule, including previously clean files."""
+
+import collections
+import json
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path.cwd()
+COMMANDS = {
+    "ruff": ["ruff", "check", "--output-format=json", "."],
+    "ruff-format": ["ruff", "format", "--check", "--output-format=json", "."],
+    "basedpyright": ["basedpyright", "--outputjson"],
+    "python-health": ["scripts/checks/python-health"],
+}
+
+
+def findings(tool, output):
+    if tool in ("ruff", "ruff-format"):
+        for item in json.loads(output):
+            yield item["filename"], item["code"], item["location"]["row"], item["message"]
+    elif tool == "basedpyright":
+        for item in json.loads(output)["generalDiagnostics"]:
+            if item["severity"] == "error":
+                yield (
+                    item["file"],
+                    item.get("rule", "error"),
+                    item["range"]["start"]["line"] + 1,
+                    item["message"],
+                )
+    else:
+        for line in output.splitlines():
+            path, row, message = line.split(":", 2)
+            yield path, message.strip(), int(row), message
+
+
+def main():
+    tool = sys.argv[1]
+    result = subprocess.run(COMMANDS[tool], capture_output=True, text=True)
+    if result.stderr:
+        print(result.stderr, file=sys.stderr)
+    issues = collections.defaultdict(list)
+    for path, code, line, message in findings(tool, result.stdout):
+        name = pathlib.Path(path).absolute().relative_to(ROOT)
+        issues[f"{name}:{code}"].append(f"{name}:{line} {code} {message}")
+    if result.returncode not in (0, 1) or (result.returncode and not issues):
+        sys.exit(result.stdout or f"{tool} failed without diagnostics")
+    if "--inventory" in sys.argv:
+        print(json.dumps({k: len(v) for k, v in issues.items()}, sort_keys=True))
+        return
+    limits = json.loads(pathlib.Path(".checks-python.json").read_text())[tool]
+    excess = 0
+    for key, rows in issues.items():
+        if len(rows) > limits.get(key, 0):
+            print(*rows, sep="\n")
+            excess += len(rows) - limits.get(key, 0)
+    print(f"{tool}: {sum(map(len, issues.values()))} findings, {excess} above per-file rule limits")
+    sys.exit(bool(excess))
+
+
+if __name__ == "__main__":
+    main()

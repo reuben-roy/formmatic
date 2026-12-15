@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Find unused private helpers, unreachable statements and vacuous Python tests."""
+from __future__ import annotations
+
+import ast
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import cast
+
+EXCLUDE = {".venv", "vendor", "node_modules", "build", "dist", "third_party"}
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+TERMINAL = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def sources() -> dict[str, ast.Module]:
+    staged = os.environ.get("CHECK_STAGED") == "1"
+    flags = [] if staged else ["--others", "--exclude-standard"]
+    paths = git("ls-files", "-z", "--cached", *flags, "--", "*.py").split("\0")
+    changed: set[str] = set(git("diff", "--name-only", "-z", "--", "*.py").split("\0")) if staged else set()
+    trees: dict[str, ast.Module] = {}
+    for name in paths:
+        path = Path(name)
+        if not name or EXCLUDE.intersection(path.parts) or path.is_symlink():
+            continue
+        if name in changed:
+            source = git("show", ":" + name)
+        elif path.is_file():
+            source = path.read_text(encoding="utf-8")
+        else:
+            continue
+        trees[name] = ast.parse(source, filename=name)
+    return trees
+
+
+def references(trees: dict[str, ast.Module]) -> set[str]:
+    used: set[str] = set()
+    for tree in trees.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                used.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                used.add(node.attr)
+            elif isinstance(node, ast.alias):
+                used.add(node.name)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                used.add(node.value)
+    return used
+
+
+def placeholder(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, ast.Pass):
+        return True
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+        return True
+    return isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.Constant) and bool(stmt.test.value)
+
+
+def inspect_tree(tree: ast.Module, used: set[str]) -> list[tuple[int, str]]:
+    issues: list[tuple[int, str]] = []
+    for item in tree.body:
+        if (isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and item.name.startswith("_") and not item.name.startswith("__")
+                and not item.decorator_list and item.name not in used):
+            issues.append((item.lineno, f"Unused private definition {item.name}. Remove it or wire it into the application."))
+    for node in ast.walk(tree):
+        if isinstance(node, FUNCTIONS) and node.name.startswith("test") and all(placeholder(s) for s in node.body):
+            issues.append((node.lineno, f"Empty test {node.name}. Exercise the application and check a real outcome."))
+        if isinstance(node, ast.ExceptHandler) and all(placeholder(s) for s in node.body):
+            issues.append((node.lineno, "Silent exception. Handle the failure explicitly or let it propagate."))
+        for field in ("body", "orelse", "finalbody"):
+            body: object = getattr(node, field, [])
+            if isinstance(body, list):
+                statements = cast("list[ast.stmt]", body)
+                for previous, current in zip(statements, statements[1:]):
+                    if isinstance(previous, TERMINAL):
+                        issues.append((current.lineno, "Unreachable statement. Remove it or correct the control flow."))
+    return issues
+
+
+def main() -> int:
+    trees = sources()
+    used = references(trees)
+    errors = [f"{name}:{line}: {message}" for name, tree in trees.items() for line, message in inspect_tree(tree, used)]
+    if errors:
+        print("\n".join(errors))
+    return int(bool(errors))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

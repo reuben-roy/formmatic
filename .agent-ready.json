@@ -1,0 +1,113 @@
+{
+  "auto_mutations": [
+    {
+      "paths": [
+        "packages/fill-tools/fill_tools/direct.py",
+        "packages/form-memory/form_memory/evidence.py"
+      ],
+      "check": "pytest",
+      "limit": 1,
+      "expect": "FAILED"
+    }
+  ],
+  "discovery": [
+    {
+      "check": "pytest",
+      "run": [
+        "uv",
+        "run",
+        "--frozen",
+        "pytest",
+        "--collect-only",
+        "--verbosity=-1",
+        "--color=no"
+      ],
+      "pattern": "^(.+::.+)$"
+    },
+    {
+      "check": "scenarios",
+      "run": [
+        "uv",
+        "run",
+        "--frozen",
+        "pytest",
+        "--collect-only",
+        "--verbosity=-1",
+        "--color=no",
+        "tests/test_limits.py",
+        "tests/test_scenarios.py"
+      ],
+      "pattern": "^(.+::.+)$"
+    }
+  ],
+  "protect": [
+    "scripts/checks/**",
+    ".checks-python.json",
+    "tests/**",
+    "bench/harness/score.py",
+    "bench/harness/check_forms.py",
+    "bench/harness/forms.py",
+    "bench/harness/passports.py",
+    "bench/harness/runtime.js",
+    ".codex/**",
+    "scripts/agent-hooks/**"
+  ],
+  "review": [
+    "**/package*.json",
+    "uv.lock",
+    "pyproject.toml",
+    "**/pyproject.toml",
+    "packages/formmatic/formmatic/setup.py",
+    "packages/formmatic/formmatic/record.py",
+    "packages/form-memory/form_memory/store.py",
+    "INSTALL.md"
+  ],
+  "tests": [
+    "tests/**",
+    "packages/*/tests/**"
+  ],
+  "coverage": {
+    "packages/form-memory/pyproject.toml": "pytest",
+    "bench/agents/package.json": "pytest",
+    "bench/pi/package.json": "pytest",
+    "bench/pi/skills/browser-tools/package.json": "pytest",
+    "bench/harness/requirements.txt": "pytest",
+    "packages/formmatic/formmatic/setup.py": "pytest"
+  },
+  "mutations": [
+    {
+      "name": "Never copy applicant identity into a guardian section",
+      "check": "scenarios",
+      "path": "packages/fill-tools/fill_tools/direct.py",
+      "before": "if OTHER.search(context) or (",
+      "after": "if False or (",
+      "expect": "guardian must stay empty"
+    }
+  ],
+  "journeys": [
+    {
+      "check": "scenarios",
+      "name": "Fill the applicant, reject a missing citation and leave Submit alone",
+      "evidence": "journey.json"
+    },
+    {
+      "check": "scenarios",
+      "name": "Compare self and other-person fields in 2000 cases",
+      "evidence": "matrix.json"
+    },
+    {
+      "check": "scenarios",
+      "name": "Check scoped evidence and batched writes",
+      "evidence": "scripting.json"
+    },
+    {
+      "check": "scenarios",
+      "name": "List unresolved citation and browser risks",
+      "evidence": "open-risks.json"
+    }
+  ],
+  "exceptions": {
+    "secrets": "The scanner checks staged changes and commit history, not untracked probes.",
+    "wheel": "An unrelated canary file is deliberately absent from the explicit setuptools package list. The build runs against the actual manifest."
+  }
+}

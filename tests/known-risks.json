@@ -1,0 +1,15 @@
+[
+  "number",
+  "date",
+  "email",
+  "tel",
+  "select",
+  "short",
+  "expired",
+  "overwrote_nonempty",
+  "duplicate_name",
+  "unlabelled_checkbox_loses_frame",
+  "late_reveal",
+  "autosaved_page_default",
+  "repeat_count_only"
+]
