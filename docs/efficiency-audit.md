@@ -160,3 +160,63 @@ FORMMATIC_STRICT=1 scripts/check ci
 uv run --frozen python bench/efficiency.py
 uv run --frozen python bench/efficiency.py --patients 30
 ```
+
+## First-call coverage follow-up
+
+**4,244 correct fills out of 7,892 answerable fields (53.78%).** The 40% target requires at least 3,157 correct fills. The comparison starts at `f410014`, with 1,840 correct fills (23.31%). Both modes scored the same on every template. The scorer counted zero wrong, unsafe or fabricated answers and the browser tests checked that no form was submitted.
+
+| Metric | Before | After |
+|---|---:|---:|
+| Correct on 4 development templates | 391 / 639 | 512 / 639 |
+| Correct on 16 evaluation templates | 1,449 / 7,253 | 3,732 / 7,253 |
+| Full credit after one call | 5 / 520 | 16 / 520 |
+| Questions returned | 8,521 | 5,979 |
+| Default reply tokens | 1,378,279 | 1,190,950 |
+| Compact reply tokens | 705,048 | 528,597 |
+
+Each run calls the production session once per synthetic form and record pair with empty memory. The unchanged scorer reads browser state after the call. The denominator includes later steps even when a question on an earlier step stops the session. The original evaluation split is retained. I inspected labels and outcomes on these templates during development, so the results measure regression coverage on a known corpus. Independent sites, end-to-end agent success and billing remain unmeasured. Token counts use the same o200k_base serialization as the audit and vary slightly with revision hashes.
+
+### What changed
+
+The matcher now handles address and contact qualifiers, birth dates split across select controls, cited measurements with explicit units, and exact choices for some structured facts. Formmatic checks all parts of a split value before planning the first write. Named care contacts use their own facts. Direct reuse of a personal emergency contact or landlord requires an explicit opt-in on that record fact. The existing review and verified memory paths remain available.
+
+An early experiment wrote a generic finding into an allergy list three times in a 100-pair pilot. Those writes were rejected for release. List filling now holds ambiguous entries and requires named, current, active items with their own citations. No diagnosis or negative answer is inferred from a missing fact. Another test exposed that automatic contact reuse skipped the agent's first review. The opt-in rule preserves that review by default.
+
+### Results by template
+
+| Template | Correct before | Correct after | Answerable | Full credit |
+|---|---:|---:|---:|---:|
+| Primary care registration | 167 | 182 | 234 | 0 |
+| Urgent care history | 38 | 98 | 125 | 2 |
+| Insurance update | 66 | 112 | 150 | 1 |
+| Rental application | 120 | 120 | 130 | 5 |
+| Specialty medication intake | 95 | 206 | 318 | 0 |
+| Cardiology previsit | 7 | 294 | 461 | 0 |
+| Hospital preadmission | 149 | 167 | 472 | 0 |
+| Telehealth consent | 176 | 277 | 308 | 0 |
+| Behavioral health intake | 97 | 203 | 231 | 8 |
+| Hospital full registration | 231 | 790 | 1,169 | 0 |
+| Auto insurance claim | 0 | 0 | 330 | 0 |
+| University enrollment | 219 | 408 | 510 | 0 |
+| Job application | 116 | 335 | 480 | 0 |
+| Dental new patient | 90 | 140 | 453 | 0 |
+| Gym membership | 30 | 219 | 337 | 0 |
+| Emergency triage | 60 | 234 | 472 | 0 |
+| Lease guarantor | 0 | 0 | 407 | 0 |
+| School health clearance | 149 | 179 | 535 | 0 |
+| Travel insurance app | 0 | 86 | 389 | 0 |
+| Vision clinic intake | 30 | 194 | 381 | 0 |
+
+The auto claim and lease guarantor forms still have zero correct first-call fills. Neither the word policyholder nor guarantor establishes that a field belongs to the applicant. Additional gains need explicit subject information, stronger evidence for conditional questions, or user help with a step that blocks later fields.
+
+### Reproduction and rejection checks
+
+Run from the repository root with the original private synthetic export, rendered fixtures and dependencies. The two commands use independent Chromium sessions. The comparison rejects reduced sample counts, scores below 40%, scored wrong, unsafe or fabricated answers, and differences in per-template outcomes across the two modes. The benchmark itself checks for submission. Ordinary CI runs the disposable control tests without requiring these private data files.
+
+```sh
+mkdir -p .checks/coverage
+uv run --frozen python tests/measure.py --patients 30 > .checks/coverage/default.json
+uv run --frozen python bench/efficiency.py --patients 30 > .checks/coverage/compact.json
+uv run --frozen python bench/coverage_check.py .checks/coverage/default.json .checks/coverage/compact.json
+FORMMATIC_STRICT=1 scripts/check ci
+```

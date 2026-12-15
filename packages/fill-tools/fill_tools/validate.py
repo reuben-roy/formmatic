@@ -15,6 +15,8 @@ from typing import Any, cast
 
 from .direct import SEX, STATES, other_person
 from .inspect_form import Field
+from .projections import birth_part, measurement, projection, smoking_field
+from .related import related_field, related_value
 
 DATE_INPUTS = ("%Y-%m-%d", "%m/%d/%Y", "%m-%d-%Y", "%B %d, %Y", "%b %d, %Y")
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
@@ -69,24 +71,45 @@ def _equivalent(kind: str, value: str, source: str) -> bool:
     return False
 
 
+def _source_values(key: str, original: Any, raw: str, *, fact: bool) -> list[str]:
+    options = _leaves(original) if fact else [raw]
+    if key.endswith(".state"):
+        options.extend([STATES[item] for item in options if item in STATES])
+    if key.endswith(".birth_sex"):
+        options.extend([SEX[item] for item in options if item in SEX])
+    if key.endswith(".preferred_language"):
+        options.extend([item.partition(" (")[0] for item in options])
+    if key.endswith((".ssn", ".synthetic_ssn")):
+        options = [re.sub(r"\D", "", item)[-4:] for item in options]
+    if key.endswith((".middle_names", ".address.line")):
+        options.extend(raw.split(", "))
+        options.append(raw.replace(", ", " "))
+    return options
+
+
 def _supported(field: Field, value: Any, cited: dict[str, str], record: Any) -> bool:
+    contact = related_field(field)
     sources: list[str] = []
     for ref, raw in cited.items():
         key = record.facts[ref]["fact_key"] if ref in record.facts else ref
-        options = _leaves(json.loads(raw)) if ref in record.facts else [raw]
-        if key.endswith(".state"):
-            options.extend([STATES[item] for item in options if item in STATES])
-        if key.endswith(".birth_sex"):
-            options.extend([SEX[item] for item in options if item in SEX])
-        if key.endswith(".preferred_language"):
-            options.extend([item.partition(" (")[0] for item in options])
-        if key.endswith((".ssn", ".synthetic_ssn")):
-            options = [re.sub(r"\D", "", item)[-4:] for item in options]
-        if key.endswith((".middle_names", ".address.line")):
-            options.extend(raw.split(", "))
-            options.append(raw.replace(", ", " "))
-        sources.extend(options)
-    if len(cited) > 1 and field.type in {"text", "textarea"}:
+        original = json.loads(raw) if ref in record.facts else raw
+        if contact:
+            role, part = contact
+            if key == role and (item := related_value(part, original)):
+                sources.append(item)
+            continue
+        if birth_part(field) or measurement(field) or smoking_field(field):
+            projected = projection(field, key, original)
+            if projected is not None:
+                sources.append(projected)
+            continue
+        sources.extend(_source_values(key, original, raw, fact=ref in record.facts))
+    if (
+        len(cited) > 1
+        and not contact
+        and not measurement(field)
+        and field.type in {"text", "textarea"}
+    ):
         sources.append(" ".join(cited.values()))
     values = _leaves(value)
     return bool(values) and all(

@@ -7,6 +7,8 @@ from typing import Any
 
 from playwright.sync_api import Error, Page
 
+from .projections import mark_components
+
 EXTRACT = r"""() => {
   const deep = (root, out = []) => { root.querySelectorAll('*').forEach((el) => { out.push(el); if (el.shadowRoot) deep(el.shadowRoot, out); }); return out; };
   const els = deep(document);
@@ -96,7 +98,14 @@ EXTRACT = r"""() => {
     !el.matches(':disabled,[readonly],[aria-disabled=true],[aria-readonly=true]') &&
     !['password','file','hidden','submit','button','image','reset'].includes(el.type) &&
     !/(^|\s)(cc-|current-password|new-password|one-time-code)/.test(el.autocomplete || '');
+  const containers = new Map();
+  const scope = el => {
+    const parent = el.closest('fieldset') || el.form || el.getRootNode();
+    if (!containers.has(parent)) containers.set(parent, String(containers.size));
+    return containers.get(parent);
+  };
   const details = el => ({
+    scope: scope(el),
     autocomplete: el.autocomplete || '',
     edited: window.__ffEdits.get(el) === el.value && el.value !== undefined,
     plain: el.type === 'text' && el.getRootNode() === document &&
@@ -197,6 +206,10 @@ class Field:
     autocomplete: str = ""
     edited: bool = False
     plain: bool = False
+    scope: str = ""
+    paired: bool = False
+    incomplete_group: bool = False
+    component_group: tuple[str, ...] = ()
 
     def occupied(self) -> bool:
         return self.value not in (None, "", [], False)
@@ -245,6 +258,7 @@ def inspect_form(page: Page) -> FormSchema:
         dormant = dormant or found["dormant"]
         has_next = has_next or (found["has_next"] and index == 0)
         alert = alert or found["alert"]
+        start = len(fields)
         for raw in found["fields"]:
             row = {k: v for k, v in raw.items() if k in Field.__dataclass_fields__}
             key = [
@@ -258,4 +272,5 @@ def inspect_form(page: Page) -> FormSchema:
                 row.get("autocomplete"),
             ]
             fields.append(Field(key=repr(key), frame=index, **row))
+        mark_components(fields[start:])
     return FormSchema(fields, has_next, alert, frames, dormant)

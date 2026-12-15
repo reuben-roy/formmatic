@@ -619,3 +619,205 @@ if __name__ == "__main__":
     test_doctor_ok_gating()
     test_mcp_reuses_single_websocket_over_devtools_active_port()
     print("browser attach tests ok")
+
+
+def test_structured_filling(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    facts = [
+        ("vitals.height", {"value": 170.18, "unit": "cm"}),
+        ("vitals.weight", {"value": 62, "unit": "kg"}),
+        ("vitals.blood_pressure", {"systolic": 120, "diastolic": 75, "unit": "mm[Hg]"}),
+        ("emergency_contact", {"name": "Taylor Ray", "phone": "555-0104"}),
+        ("care_team.pharmacy", {"name": "Local Shop", "phone": "555-0134"}),
+    ]
+    data = {
+        "demographics": {
+            "given_name": "Robin",
+            "family_name": "Lane",
+            "date_of_birth": "1996-02-29",
+        },
+        "contact": {"phone": "555-0101", "address": {"city": "Albany"}},
+        "facts": [
+            {
+                "id": f"P{i}",
+                "status": "known",
+                "fact_key": key,
+                "value": val,
+                "auto_fill": key == "emergency_contact",
+            }
+            for i, (key, val) in enumerate(facts)
+        ],
+    }
+    record.write_text(json.dumps(data))
+    with mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}), sync_playwright() as pw:
+        ctx = pw.chromium.launch()
+        page = ctx.new_page()
+        page.set_content("""
+          <label>Home city<input id="city"></label>
+          <fieldset><legend>Date of birth</legend>
+            <label>Month<select><option value="">Choose</option>
+              <option>February</option></select></label>
+            <label>Day<select><option value="">Choose</option>
+              <option>29</option></select></label>
+            <label>Year<select><option value="">Choose</option>
+              <option>1996</option></select></label>
+          </fieldset>
+          <label>Height in centimeters<input type="number"></label>
+          <label>Weight in pounds<input type="number"></label>
+          <label>Systolic BP<input type="number"></label>
+          <label>Diastolic BP<input type="number"></label>
+          <label>Emergency contact name<input></label>
+          <label>Emergency contact phone<input type="tel"></label>
+          <label>Pharmacy phone<input></label>
+          <fieldset><legend>Guardian</legend>
+            <label>Home city<input></label><label>Emergency contact name<input></label>
+          </fieldset>
+          <label>Date of birth (MM/DD/YYYY)<input></label>
+          <label>Weight at admission (kg)<input></label>
+          <label>Mobile number for reminders<input type="tel"></label>
+          <button type="submit">Submit</button>
+        """)
+        flow = session.Session(Config(record=str(record)), page)
+        flow.read()
+        assert page.input_value("#city") == "Albany", "scoped home address was missed"
+        values = page.locator("input,select").evaluate_all("xs => xs.map(x => x.value)")
+        assert values == [
+            "Albany",
+            "February",
+            "29",
+            "1996",
+            "170.18",
+            "137",
+            "120",
+            "75",
+            "Taylor Ray",
+            "555-0104",
+            "555-0134",
+            "",
+            "",
+            "02/29/1996",
+            "",
+            "555-0101",
+        ]
+        assert not flow.state["errors"]
+        ctx.close()
+
+
+def test_partial_controls_and_units(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    facts = [
+        ("vitals.height", {"value": 170.18, "unit": "cm"}),
+        ("vitals.weight", {"value": 85, "unit": "lb"}),
+        ("vitals.blood_pressure", {"systolic": 120, "diastolic": 75, "unit": "mmHg"}),
+        ("emergency_contact", {"name": "Taylor Ray", "phone": "555-0104"}),
+    ]
+    record.write_text(
+        json.dumps(
+            {
+                "demographics": {"date_of_birth": "1996-02-29"},
+                "facts": [
+                    {"id": f"P{i}", "status": "known", "fact_key": key, "value": val}
+                    for i, (key, val) in enumerate(facts)
+                ],
+            }
+        )
+    )
+    with mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}), sync_playwright() as pw:
+        ctx = pw.chromium.launch()
+        page = ctx.new_page()
+        page.set_content("""
+          <fieldset><legend>Date of birth</legend>
+            <label>Month<select><option value="">Choose</option><option>February</option>
+            </select></label>
+            <label>Day<select><option value="">Choose</option><option>28</option></select></label>
+            <label>Year<select><option value="">Choose</option><option>1996</option>
+            </select></label>
+          </fieldset>
+          <fieldset>
+            <label>Height (feet)<input value="6"></label>
+            <label>Height (inches)<input></label>
+          </fieldset>
+          <label>Height in inches<input></label>
+          <label>Weight (kg)<input></label>
+          <label>Emergency contact name<input></label>
+          <label>Emergency contact phone<input></label>
+        """)
+        flow = session.Session(Config(record=str(record)), page)
+        reply = flow.read()
+        questions = {q["question"]: q["id"] for q in reply["questions"]}
+        flow.answer(
+            [
+                {
+                    "id": questions["Emergency contact name"],
+                    "value": "555-0104",
+                    "evidence": ["P3"],
+                },
+                {"id": questions["Weight (kg)"], "value": "85", "evidence": ["P1"]},
+            ]
+        )
+        assert page.locator("input,select").evaluate_all("xs => xs.map(x => x.value)") == [
+            "",
+            "",
+            "",
+            "6",
+            "",
+            "67",
+            "",
+            "",
+            "",
+        ]
+        ctx.close()
+
+
+def test_list_evidence_and_status(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    entries = [
+        ("medication.active", {"name": "Sample A", "request_status": "active"}),
+        ("medication.active", {"name": "Sample B", "request_status": "active"}),
+        ("medication.past", {"name": "Stopped", "request_status": "stopped"}),
+        ("allergy.food", {"substance": "Peanut", "clinical_status": "active"}),
+        ("allergy.environment", {"substance": "Pollen", "clinical_status": "active"}),
+        ("social.smoking_status", {"value": "Ex-smoker (finding)"}),
+    ]
+    facts = [
+        {"id": f"F{i}", "fact_key": key, "value": value, "status": "known"}
+        for i, (key, value) in enumerate(entries)
+    ]
+    record.write_text(json.dumps({"facts": facts}))
+    with mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}), sync_playwright() as pw:
+        browser_instance = pw.chromium.launch()
+        html = """
+          <label>Current medications<textarea></textarea></label>
+          <label>Known allergies<textarea></textarea></label>
+          <label>Smoking status<select><option value="">Select</option>
+            <option>Never</option><option>Former</option><option>Current</option></select></label>
+          <label>Medication dosage<textarea></textarea></label>
+          <fieldset><legend>Guardian</legend><label>Allergies<textarea></textarea></label></fieldset>
+        """
+        page = browser_instance.new_page()
+        page.set_content(html)
+        flow = session.Session(Config(record=str(record)), page)
+        flow.read()
+        assert page.locator("textarea,select").evaluate_all("xs => xs.map(x => x.value)") == [
+            "Sample A, Sample B",
+            "Peanut, Pollen",
+            "Former",
+            "",
+            "",
+        ]
+        assert flow.state["answers"][0]["evidence_fact_ids"] == ["F0", "F1"]
+        facts[1]["valid_until"] = "2000-01-01"
+        facts[4]["value"] = {"substance": "Unspecified (finding)", "clinical_status": "active"}
+        facts[5]["status"] = "conflicted"
+        record.write_text(json.dumps({"facts": facts}))
+        page = browser_instance.new_page()
+        page.set_content(html)
+        flow = session.Session(Config(record=str(record)), page)
+        flow.read()
+        assert (
+            page.locator("textarea,select").evaluate_all("xs => xs.map(x => x.value)") == [""] * 5
+        )
+        browser_instance.close()

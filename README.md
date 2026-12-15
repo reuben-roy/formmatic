@@ -30,6 +30,20 @@ Use one persistent MCP process for repeated calls. Pass `compact: true` to `fill
 
 A stale revision requires another read and a fresh batch. Existing JSON lists are still accepted without this guard. Compact replies omit the instructions, layout, and completed values. A grouped record line contains its key, status and a table. The first row names the columns, with a citation ID first in each data row. Expired facts appear as counts. Read again without compact mode for the full scoped report. If a reply says `incomplete`, stop and inspect `errors` and `unconfirmed` with the person. Always check `needs_review` before handoff.
 
+### Structured details and other people
+
+Formmatic can fill home address variants, grouped birth dates and measurements with a matching unit. It leaves partial groups, ambiguous units and conflicting evidence for review. Always check the results against the original record before submitting.
+
+A known emergency contact or landlord goes through review on first use by default. To allow automatic reuse directly from a trusted record, set `"auto_fill": true` **on that specific fact**. This setting applies to `emergency_contact` and `housing.landlord`. For example, the following entry goes in the record's `facts` array.
+
+```json
+{"id":"P0042","fact_key":"emergency_contact","status":"known","auto_fill":true,"value":{"name":"Taylor Ray","phone":"555-0104"}}
+```
+
+The opt-in affects direct matching. It does not clear previously verified answers in memory. A guardian, guarantor or policyholder still requires separate evidence.
+
+See the [first-call benchmark and reproduction steps](docs/efficiency-audit.md#first-call-coverage-follow-up).
+
 ## What is in this repository
 
 | Path | What it is |

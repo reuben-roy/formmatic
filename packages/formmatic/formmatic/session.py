@@ -253,6 +253,11 @@ class Session:
                         "reason": f"remembered ({hit['match']} match)",
                     }
                     hits[field.key] = validate_external(field, answer, self.record), "memory"
+        for field in new:
+            if field.component_group and not all(
+                key in hits and hits[key][0]["decision"] == "fill" for key in field.component_group
+            ):
+                hits.pop(field.key, None)
         plan: list[Action] = []
         for field in new:
             if field.key in hits:

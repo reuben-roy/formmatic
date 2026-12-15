@@ -1,9 +1,4 @@
-"""answer_from_record: the person's own identity fields are answered in code, before any model call.
-
-A field qualifies only when its whole label names one record field (``First name``, ``ZIP code``) and nothing around it
-says the question is about someone or something else (an emergency contact, a pharmacy, a subscriber). Everything else
-goes to the model as before. Answers still pass the validator, and one it rejects goes to the model instead.
-"""
+"""Match whole labels to cited record fields while keeping different subjects separate."""
 
 from __future__ import annotations
 
@@ -14,18 +9,21 @@ from typing import Any
 from form_memory.text import canonical, refuse_reason
 
 from .inspect_form import Field
+from .projections import birth_part, measurement, projection, smoking_field
+from .record_lists import list_answer
+from .related import contact_answer
 
 # Whole-label patterns, matched after "your" / "patient's" / "applicant's" is dropped.
 PATHS = [
     (r"(legal )?(first|given) name", "demographics.given_name"),
-    (r"middle names?", "demographics.middle_names"),
-    (r"(legal )?(last|family) name|surname", "demographics.family_name"),
+    (r"middle( names?)?", "demographics.middle_names"),
+    (r"(legal )?((last|family) name|surname)", "demographics.family_name"),
     (r"date of birth|birth ?date|birthday|dob", "demographics.date_of_birth"),
     (r"(birth )?sex|(sex|gender)( assigned)? at birth", "demographics.birth_sex"),
-    (r"marital status", "demographics.marital_status"),
-    (r"race", "demographics.race"),
+    (r"(current )?marital( status)?|relationship status", "demographics.marital_status"),
+    (r"race( category)?", "demographics.race"),
     (r"ethnicity", "demographics.ethnicity"),
-    (r"(preferred|primary) language", "demographics.preferred_language"),
+    (r"(preferred|primary) language( spoken)?", "demographics.preferred_language"),
     (
         r"(street|home|mailing|current|residential|present) address|street( address)?|address( line 1)?",
         "contact.address.line",
@@ -39,9 +37,18 @@ PATHS = [
         "contact.phone",
     ),
     (r"e-?mail( address)?", "contact.email"),
-    (r"occupation|job title", "social.occupation"),
-    (r"(current )?employer( name)?", "social.employer"),
-    (r"(primary )?(health )?insurance (company|carrier|provider|payer)", "insurance.primary.payer"),
+    (
+        r"(current )?(occupation( or trade)?|job title)|what do you do for work|line of work",
+        "social.occupation",
+    ),
+    (
+        r"(current )?employer( name)?|where do you work|company you work for( now)?",
+        "social.employer",
+    ),
+    (
+        r"(primary )?((health )?insurance( company| carrier| payer)?|health plan)",
+        "insurance.primary.payer",
+    ),
     (r"(health )?insurance member (id|number)", "insurance.member_id"),
     (r"(health )?insurance group (no\.?|number|id)", "insurance.group_number"),
     (r"(current )?monthly rent \(usd\)", "housing.monthly_rent_usd"),
@@ -53,18 +60,18 @@ PATHS = [
     (r"(car|vehicle) year", "vehicle.year"),
     (r"(car |vehicle )?license plate( number)?", "vehicle.plate"),
     (
-        r"last (4|four)( digits)? of (the )?(ssn|social security( number)?)",
+        r"(last|final) (4|four)( digits)? of ((the|your) )?(ssn|social security( number)?)",
         "demographics.ssn#last4",
     ),
 ]
 SELF = re.compile(
-    r"^(your|the (person|patient|applicant|customer|employee|member|individual|driver|student|renter|buyer)'?s|(person|patient|applicant|customer|employee|member|individual|driver|student|renter|buyer)'?s?)\s+",
+    r"^(your|the (person|patient|applicant|customer|employee|member|individual|driver|student|renter|buyer|travell?er)'?s|(person|patient|applicant|customer|employee|member|individual|driver|student|renter|buyer|travell?er)'?s?)\s+",
     re.I,
 )
 # Words in the label's section, group or question that move it off the person filling in the form.
 OTHER = re.compile(
-    r"emergency|next of kin|\btheir\b|\bspouse|partner|guardian|parent|mother|father|child|dependent|relative|"
-    r"guarantor|co[ -]?applicant|beneficiary|manager|supervisor|caregiver|tutor legal|contacto de emergencia|urgence|conjoint|subscriber|policy ?holder|insured|pharmac|physician|doctor|provider|landlord|reference|previous|prior|former",
+    r"family history|other person|someone else|emergency|next of kin|\btheir\b|\bspouse|partner|guardian|parent|mother|father|child|dependent|relative|"
+    r"guarantor|co[ -]?(applicant|signer|borrower)|beneficiary|manager|supervisor|caregiver|tutor legal|contacto de emergencia|urgence|conjoint|subscriber|policy ?holder|insured|pharmac|physician|doctor|provider|landlord|reference|previous|prior|former",
     re.I,
 )
 # The same for the home and identity fields, which an employer, school or vehicle section also asks for.
@@ -203,19 +210,68 @@ def _label_path(label: str) -> str | None:
     return COMMON.get(canonical(label)) if label.isascii() else None
 
 
+CONTACT_USE = re.compile(
+    r" (on file|for ((text |appointment |visit |interview )?"
+    r"(reminders|calls|summaries|confirmations|correspondence|receipts|notifications|updates)"
+    r"|your policy documents))$"
+)
+ADDRESS = re.compile(
+    r"(?:(?:home|mailing|residential|current) )?"
+    r"(street(?: address)?|city|state|zip(?: code)?|postal code)"
+    r"(?: (?:of residence|you live (?:on|in)|(?:at|for) your home(?: address)?))?"
+)
+
+
+def _normalized_label(raw: str) -> str:
+    label = SELF.sub("", raw.rstrip("?"))
+    label = re.sub(r" (of|by) the (patient|applicant|student|customer)$", "", label)
+    label = re.sub(r" \((mm/dd/yyyy|yyyy-mm-dd)\)$", "", label)
+    if ADDRESS.fullmatch(label):
+        return ADDRESS.sub(r"\1", label)
+    if re.fullmatch(r"(birth ?date|date of birth) (from the chart|used to verify your age)", label):
+        return "date of birth"
+    if re.fullmatch(r"street and (apartment|unit) number", label):
+        return "street address"
+    label = CONTACT_USE.sub("", label)
+    if re.fullmatch(
+        r"(personal |home |daytime |primary |best )?(telephone|phone|mobile)( number)?|callback number",
+        label,
+    ):
+        return "phone"
+    if re.fullmatch(r"(personal |primary )?e-?mail( address)?", label):
+        return "email"
+    return label
+
+
 def _path(field: Field) -> str | None:
     raw = field.label.strip().rstrip(":").strip().casefold()
-    label = SELF.sub("", raw)
+    label = _normalized_label(raw)
     tokens = field.autocomplete.lower().split()
     hint = AUTOFILL.get(tokens[-1]) if tokens else None
-    path = _label_path(label)
+    path = "demographics.date_of_birth" if birth_part(field) else _label_path(label)
     if label == "full name" or (label == "name" and SELF.match(field.label)):
         path = "demographics.full_name"
+    path = _insurance_path(field, raw, label) or path
+    return _reconcile_hint(tokens, hint, path, label)
+
+
+def _insurance_path(field: Field, raw: str, label: str) -> str | None:
+    path = None
     if re.search(r"insurance|health plan|coverage", field.section, re.I):
         if raw in {"member id", "member number"} or label in {"member id", "member number"}:
             path = "insurance.member_id"
-        if label in {"group number", "group id"}:
+        if label in {"group number", "group id", "group"}:
             path = "insurance.group_number"
+        if label in {"carrier", "payer"}:
+            path = "insurance.primary.payer"
+        if label == "id number on card":
+            path = "insurance.member_id"
+    return path
+
+
+def _reconcile_hint(
+    tokens: list[str], hint: str | None, path: str | None, label: str
+) -> str | None:
     if hint and path and hint != path:
         return None
     if any(t in tokens for t in ("shipping", "billing", "work", "fax")):
@@ -245,6 +301,8 @@ def _value(record: Any, path: str) -> tuple[str, str] | None:
     for part in rest:
         value = value.get(part) if isinstance(value, dict) else None
     if isinstance(value, list):
+        if path.endswith(".address.line") and len(value) != 1:
+            return None
         value = (
             " ".join(map(str, value))
             if path.endswith("middle_names")
@@ -289,29 +347,52 @@ def _read_path(record: Any, path: str) -> tuple[str, str] | None:
     return found
 
 
+def _project_fact(field: Field, record: Any, key: str) -> tuple[str, str] | None:
+    facts = record.by_key.get(key, [])
+    if len(facts) != 1 or not facts[0].get("id"):
+        return None
+    result = projection(field, key, facts[0].get("value"))
+    return (result, facts[0]["id"]) if result else None
+
+
 def answer_from_record(field: Field, record: Any) -> dict[str, Any] | None:
     """A fill-plan entry, as the model would write it, or None when code should not answer this field."""
     if field.type not in TYPES or field.occupied() or refuse_reason(field.label, field.section):
         return None
-    path = _path(field)
-    if path is None:
+    if field.incomplete_group or (field.component_group and field.edited):
         return None
+    contact = contact_answer(field, record)
+    if contact:
+        return contact
+    path = _path(field)
+    measure = measurement(field)
+    if measure or smoking_field(field):
+        if field.autocomplete not in {"", "off"}:
+            return None
+        path = measure[0] if measure else "social.smoking_status"
     context = " ".join(
         part
         for part in (field.section, field.question, field.group, field.hint, field.label)
         if part
     )
     if OTHER.search(context) or (
-        ELSEWHERE.search(context) and path.startswith(("contact.", "demographics."))
+        ELSEWHERE.search(context) and (not path or path.startswith(("contact.", "demographics.")))
     ):
         return None
+    if path is None:
+        return list_answer(field, record) if field.autocomplete in {"", "off"} else None
+    return _plan_value(field, record, path, bool(measure) or smoking_field(field))
+
+
+def _plan_value(field: Field, record: Any, path: str, project: bool) -> dict[str, Any] | None:
     if path == "demographics.full_name":
         return _full_name(field, record)
     path, _, part = path.partition("#")
-    found = _read_path(record, path)
+    found = _project_fact(field, record, path) if project else _read_path(record, path)
     if found is None:
         return None
     value, evidence = found
+    value = projection(field, path, value) or value
     # Another fact about the same thing (an alternate phone, a conflicted address) means the answer needs judgement.
     words = set(path.rsplit(".", 1)[1].split("_"))
     if any(
