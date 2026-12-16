@@ -97,7 +97,8 @@ def _related(key: str, field: Field) -> bool:
     source = _terms(words)
     if not label & source:
         return False
-    if not label <= source | _terms(domain) | {"number", "count"}:
+    context = {"date"} if field.type == "date" else set[str]()
+    if not label <= source | _terms(domain) | {"number", "count"} | context:
         return False
     if not source <= label | {"number", "count"}:
         return False

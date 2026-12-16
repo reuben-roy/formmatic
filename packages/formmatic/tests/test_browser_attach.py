@@ -1383,3 +1383,51 @@ def test_local_qualifiers(tmp_path: Path) -> None:
         assert not any(page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)")), (
             "unsupported qualifiers must stay empty"
         )
+
+
+def test_local_typed_date(tmp_path: Path) -> None:
+    local = import_module("formmatic.local")
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    config = Config(record=str(record))
+    record.write_text(
+        json.dumps(
+            {
+                "facts": [
+                    {
+                        "id": "T1",
+                        "fact_key": "travel.departure",
+                        "value": "2027-03-14",
+                        "status": "known",
+                    },
+                    {
+                        "id": "T2",
+                        "fact_key": "travel.arrival",
+                        "value": "Morning",
+                        "status": "known",
+                    },
+                ]
+            }
+        )
+    )
+    with (
+        mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}),
+        sync_playwright() as pw,
+        pw.chromium.launch() as browser,
+    ):
+        page = browser.new_page()
+        page.set_content("""<input type=date aria-label="Departure date">
+        <input type=date aria-label="Arrival date">
+        <input type=date aria-label="Alternate departure date">
+        <input type=text aria-label="Departure date">""")
+        with (
+            mock.patch.object(local, "_check"),
+            mock.patch.object(local, "_classify", return_value=[True]),
+        ):
+            local.local_fill(session.Session(config, page), "test")
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            "2027-03-14",
+            "",
+            "",
+            "",
+        ], "a typed date needs a matching value"
