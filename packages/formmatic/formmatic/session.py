@@ -19,7 +19,15 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from fill_tools.apply_form import apply_batch, apply_field, click_next, same, wait_for_reveal
+from fill_tools.apply_form import (
+    apply_batch,
+    apply_field,
+    click_next,
+    needs_observation,
+    same,
+    unchanged,
+    wait_for_reveal,
+)
 from fill_tools.direct import answer_from_record, other_person
 from fill_tools.inspect_form import Field, FormSchema, inspect_form
 from fill_tools.record import Record
@@ -29,6 +37,7 @@ from playwright.sync_api import Page
 
 from . import record as record_file
 from .config import Config
+from .documents import public_uploads
 
 ANSWER_SHAPE = (
     '[{"id": "q1", "decision": "fill", "value": "...", "evidence": ["P0003"]}, '
@@ -100,6 +109,7 @@ class Session:
             "by": {"record": 0, "memory": 0, "agent": 0, "user": 0},
             "questions_asked": 0,
             "steps": 0,
+            "verified_steps": [],
         }
         if self.path.exists():
             return json.loads(self.path.read_text())
@@ -192,24 +202,31 @@ class Session:
                 for f in schema.fields
                 if f.key not in self.state["done"] and f.key not in self.state["pending"]
             ]
+            self.state["blocked"] = schema.unresolved()
+            self.uploads = public_uploads(schema, self.path.name)
             if not new and not pending:
-                if not schema.has_next:
+                if not schema.has_next or self.state["blocked"]:
                     return self._finish(schema)
                 if self.state["errors"] or self._unconfirmed(schema):
                     self.state["errors"].append("Stopped before Next because a value changed")
                     return self._finish(schema)
-                click_next(self.page)
+                after = click_next(self.page, schema)
                 self.state["steps"] += 1
                 self.path = self._session_path()
-                after = inspect_form(self.page)
-                if after.alert or {f.key for f in after.fields} == set(fields):
+                if (
+                    after.alert
+                    or (not after.fields and not after.uploads)
+                    or {f.key for f in after.fields} == set(fields)
+                ):
                     self.state["errors"].append(after.alert or "Next did not advance")
                     return self._finish(after)
+                self.state.setdefault("verified_steps", []).extend(fields)
                 continue
             if not new:
                 return self._questions(fields)
+            observe = not pending and needs_observation(self.page, schema)
             wrote = self._settle(new)
-            if wrote and schema.dormant and not schema.has_next and not self.state["pending"]:
+            if wrote and not self.state["pending"] and observe:
                 wait_for_reveal(self.page)
             if not wrote and any(
                 f.key not in self.state["done"] and f.key not in self.state["pending"] for f in new
@@ -279,6 +296,8 @@ class Session:
         )
 
     def _still_current(self, remaining: list[Action]) -> bool:
+        if unchanged(self.page, [f for f, _, _ in remaining]):
+            return True
         current = {f.key: f for f in inspect_form(self.page).fields}
         return all(
             field.key in current and current[field.key] == field for field, _, _ in remaining
@@ -378,6 +397,7 @@ class Session:
             self.state["pending"],
             snapshot,
             self.record.data,
+            repr(self.record.rules),
         ]
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:20]
 
@@ -399,9 +419,9 @@ class Session:
                 given[key] = {
                     "decision": item.get("decision", "fill"),
                     "value": item.get("value"),
-                    "evidence_fact_ids": item.get("evidence")
-                    or item.get("evidence_fact_ids")
-                    or [],
+                    "evidence_fact_ids": self.record.citations(
+                        item.get("evidence") or item.get("evidence_fact_ids") or []
+                    ),
                     "reason": item.get("reason") or "",
                 }
         plan: list[Action] = []
@@ -416,8 +436,9 @@ class Session:
             if checked["decision"] == "needs_user_input":
                 checked["request"] = _request(field)
             plan.append((field, checked, "agent"))
+        observe = bool(plan) and needs_observation(self.page, schema)
         applied = self._execute(plan)
-        if applied and schema.dormant and not schema.has_next:
+        if applied and not self.state["pending"] and observe:
             wait_for_reveal(self.page)
         gone = [k for k in given if k not in fields]
         for key in gone:  # a question the page removed after an earlier answer
@@ -474,6 +495,10 @@ class Session:
         self._save()
         result: Data = {
             "status": "needs_answers",
+            **({"uploads": self.uploads} if self.uploads else {}),
+            **(
+                {"blocked": self.state["blocked"]} if self.uploads and self.state["blocked"] else {}
+            ),
             "revision": self._revision(fields),
             "questions": rows,
             "record": self.record.retrieve(asked, scoped=True, grouped=self.compact),
@@ -501,20 +526,26 @@ class Session:
             ),
         }
 
-    def _unconfirmed(self, schema: FormSchema) -> list[str]:
+    def _unconfirmed_keys(self, schema: FormSchema) -> list[str]:
         final = {f.key: f for f in schema.fields}
         return [
-            self.state["labels"].get(k, k)
+            k
             for k, c in self.state["done"].items()
             if c.get("decision") == "fill"
-            and k in final
-            and not same(final[k], c["value"], final[k].value)
+            and k not in self.state.get("verified_steps", [])
+            and (k not in final or not same(final[k], c["value"], final[k].value))
         ]
 
+    def _unconfirmed(self, schema: FormSchema) -> list[str]:
+        return [self.state["labels"].get(k, k) for k in self._unconfirmed_keys(schema)]
+
     def _finish(self, schema: FormSchema) -> Data:
+        self.state["blocked"] = schema.unresolved()
         unconfirmed = self._unconfirmed(schema)
-        report = {
-            "status": "incomplete" if unconfirmed or self.state["errors"] else "done",
+        report: Data = {
+            "status": "incomplete"
+            if unconfirmed or self.state["errors"] or self.state["blocked"]
+            else "done",
             "answers": self.state["answers"],
             "needs_review": self.state["needs_review"],
             "blocked": self.state["blocked"],
@@ -526,6 +557,23 @@ class Session:
             "seconds": round(time.time() - self.state["started"], 1),
             "next": "Nothing was submitted. Show the person the needs_review items; they review and submit.",
         }
+        if unconfirmed:
+            report["attempted"] = dict(self.state["by"])
+            report["answers"] = list(self.state["answers"])
+            for key in self._unconfirmed_keys(schema):
+                item = self.state["done"][key]
+                source = item["source"]
+                report["filled"][source] -= 1
+                entry = {
+                    "source": source,
+                    "value": item["value"],
+                    "label": self.state["labels"][key],
+                    "evidence_fact_ids": item["evidence"],
+                }
+                if entry in report["answers"]:
+                    report["answers"].remove(entry)
+        if schema.uploads:
+            report["uploads"] = public_uploads(schema, self.path.name)
         self._save()
         if self.compact:
             for key in ("answers", "questions_for_agent", "seconds", "next"):

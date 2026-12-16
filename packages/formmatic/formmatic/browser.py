@@ -312,7 +312,8 @@ def _select_page(browser, url: str | None = None, *, navigate: bool = False):
             page.goto(url, wait_until="domcontentloaded")
             page.wait_for_function(
                 """() => {
-                    const controls = 'input,select,textarea,iframe,[role=radiogroup]';
+                    const controls = 'input,select,textarea,iframe,[role=radiogroup],' +
+                      '[role=combobox],[role=listbox],[contenteditable=true]';
                     return [...document.querySelectorAll(controls)]
                       .some(e => e.getClientRects().length) ||
                       [...document.querySelectorAll('*')]

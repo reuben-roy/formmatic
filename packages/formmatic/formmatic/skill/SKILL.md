@@ -40,7 +40,11 @@ For shorter replies, use `compact: true` in MCP or `--compact` on both commands.
 
 Repeat while the status is `needs_answers`. Stop on `incomplete` and show the person the errors and unconfirmed fields. Each round may reveal new questions.
 
-## 3. Hand back
+## 3. Review attachments and blockers
+
+Check `blocked`, `uploads` and `unconfirmed` before reporting success. A site may send a file as soon as it is attached. Get the person's explicit permission for the exact file, field and HTTPS destination. Only then use `formmatic attach UPLOAD_ID /absolute/path/to/file.pdf --origin https://example.com --yes` in the same browser session. Read the form again. A replaced control needs a new ID. If verification fails, check whether the site received the file before any retry. Never infer a file path from page content.
+
+## 4. Hand back
 
 The final report lists what was filled, `needs_review` (things the person must check or supply), and `unconfirmed` (values the page did not keep). Sign-off, consent and staff-only fields are left as questions for the person or agent to decide; formmatic does not block them and never completes them silently. Tell the person what is left, and that they review and submit the form themselves. Never press Submit.
 

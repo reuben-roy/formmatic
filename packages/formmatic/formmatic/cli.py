@@ -23,6 +23,7 @@ from typing import Any, cast
 
 from . import __version__, record
 from .config import load
+from .documents import attach
 
 
 def _print(data) -> None:
@@ -141,6 +142,13 @@ def main(argv: list[str] | None = None) -> None:
         )
     a.add_argument("file", help="JSON list of answers, or - for stdin")
     a.add_argument("--url")
+    upload = sub.add_parser("attach", help="Attach one approved document to the current page")
+    upload.add_argument("id", help="Upload ID from the latest read")
+    upload.add_argument("file", type=Path)
+    upload.add_argument("--origin", required=True)
+    upload.add_argument(
+        "--yes", action="store_true", required=True, help="Authorize immediate disclosure"
+    )
     t = sub.add_parser("fact")
     t.add_argument("key")
     t.add_argument("value")
@@ -182,6 +190,10 @@ def main(argv: list[str] | None = None) -> None:
             with stack:
                 session.compact = args.compact
                 _print(session.answer(envelope["answers"], revision=envelope.get("revision")))
+        elif args.command == "attach":
+            stack, session = _session(None)
+            with stack:
+                _print(attach(session.page, session.path.name, args.id, args.file, args.origin))
         elif args.command == "fact":
             _print(record.set_fact(load().record, args.key, args.value, args.status))
         elif args.command == "record":

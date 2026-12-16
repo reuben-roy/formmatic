@@ -12,7 +12,9 @@ from .projections import mark_components
 EXTRACT = r"""() => {
   const deep = (root, out = []) => { root.querySelectorAll('*').forEach((el) => { out.push(el); if (el.shadowRoot) deep(el.shadowRoot, out); }); return out; };
   const els = deep(document);
-  const squash = (t) => (t || '').replace(/\s+/g, ' ').replace(/\s*\*\s*$/, '').trim();
+  const squash = (t) => (t || '').normalize('NFC')
+    .replace(/[\u200b\ufeff\u00ad]/g, '').replace(/[\u2010\u2011]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').replace(/\s*\*\s*$/, '').trim();
   const up = (el) => el.parentElement || (el.getRootNode() && el.getRootNode().host) || null;
   const shown = (el) => {
     for (let n = el; n; n = up(n)) {
@@ -92,11 +94,13 @@ EXTRACT = r"""() => {
   const required = (el) => el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test((el.labels?.[0]?.textContent || '').trim());
   // A control with no name or id gets a mark of our own, kept between inspections so its key stays stable.
   const tag = (el) => { el.dataset.ffMark ||= String(window.__ffMarks = (window.__ffMarks || 0) + 1); return `[data-ff-mark="${el.dataset.ffMark}"]`; };
+  const quick = new Map();
   const selector = el => el.id && !duplicates.has(el.id)
     ? `[id="${quote(el.id)}"]` : tag(el);
   const editable = el =>
     !el.matches(':disabled,[readonly],[aria-disabled=true],[aria-readonly=true]') &&
-    !['password','file','hidden','submit','button','image','reset'].includes(el.type) &&
+    !['password','file','hidden','submit','image','reset'].includes(el.type) &&
+    (el.type !== 'button' || el.matches('[role=combobox]')) &&
     !/(^|\s)(cc-|current-password|new-password|one-time-code)/.test(el.autocomplete || '');
   const containers = new Map();
   const scope = el => {
@@ -104,14 +108,32 @@ EXTRACT = r"""() => {
     if (!containers.has(parent)) containers.set(parent, String(containers.size));
     return containers.get(parent);
   };
-  const details = el => ({
-    scope: scope(el),
-    autocomplete: el.autocomplete || '',
-    edited: window.__ffEdits.get(el) === el.value && el.value !== undefined,
-    plain: el.type === 'text' && el.getRootNode() === document &&
-      !el.matches('[role],[list],[pattern],[maxlength],[oninput],[onchange],[onblur],[onfocus],[inputmode],[data-mask]')
-  });
+  const details = el => {
+    if (el.getRootNode() === document && el.matches('input,textarea')) quick.set(selector(el), el);
+    return {
+      scope: scope(el),
+      autocomplete: el.autocomplete || '',
+      edited: window.__ffEdits.get(el) === el.value && el.value !== undefined,
+      plain: ['text','email','url'].includes(el.type) && el.getRootNode() === document &&
+        !el.matches('[role],[list],[multiple],[pattern],[maxlength],[oninput],[onchange],[onblur],[onfocus],[inputmode],[data-mask]')
+    };
+  };
   const fields = [];
+  const uploads = [];
+  const tokens = window.__ffUploads ||= new WeakMap();
+  const blockers = [];
+  const popups = new Set(els.filter(e => e.matches('[role=combobox]'))
+    .map(e => byId(e, e.getAttribute('aria-controls') || e.getAttribute('aria-owns'))));
+  for (const el of els) {
+    if (!el.matches('input[type=file]:not(:disabled)')) continue;
+    if (shown(el)) {
+      if (!tokens.has(el)) tokens.set(el, Array.from(crypto.getRandomValues(new Uint32Array(4))));
+      uploads.push({token:tokens.get(el), selector:selector(el), label:named(el) || 'File', section:section(el),
+        required:!!required(el), accept:el.accept, occupied:!!el.files.length});
+    } else if (required(el) && !el.files.length && [...el.labels].some(shown)) {
+      blockers.push(named(el) || 'Required file');
+    }
+  }
   const taken = new Set();
 
   // Repeating rows: an "Add ..." button beside one or more sets of inputs.
@@ -119,9 +141,13 @@ EXTRACT = r"""() => {
     const box = btn.closest('fieldset') || btn.parentElement;
     const inputs = [...box.querySelectorAll('input,textarea')].filter(shown);
     if (!inputs.length || !inputs.every(editable)) continue;
+    if (inputs.some(i => i.type !== 'text' && i.tagName !== 'TEXTAREA' && i.type !== 'date' &&
+        i.type !== 'number')) continue;
     const row = inputs[0].closest('tr,li') || inputs[0].closest('label')?.parentElement || inputs[0].parentElement;
     const cols = inputs.filter((i) => row.contains(i));
     const rows = [...row.parentElement.children].filter((r) => r.matches?.(row.tagName) && r.querySelector('input,textarea'));
+    if (box.querySelectorAll('input,textarea').length !== inputs.length ||
+        rows.length * cols.length !== inputs.length || !cols.every(named)) continue;
     inputs.forEach((i) => taken.add(i));
     fields.push({ type: 'repeat', label: legend(inputs[0]) || squash(box.querySelector('p')?.textContent), section: section(box), required: false,
       selector: tag(btn), columns: cols.map(named), hint: hint(inputs[0]), options: [],
@@ -130,9 +156,36 @@ EXTRACT = r"""() => {
 
   const groups = new Map();
   for (const el of els) {
-    if (!el.matches('input,select,textarea,[role=radiogroup]') ||
+    if (!el.matches('input,select,textarea,[role=radiogroup],[role=combobox],[role=listbox],[contenteditable]:not([contenteditable=false])') ||
+        popups.has(el) ||
         taken.has(el) || !editable(el) || !shown(el)) continue;
-    if (el.matches('input[type=radio],input[type=checkbox]')) {
+    if (el.matches('select[multiple]')) {
+      blockers.push(named(el) || 'Multiple selection');
+      continue;
+    }
+    if (el.matches('[role=listbox],[role=combobox]') && !el.matches('select')) {
+      const combo = el.matches('[role=combobox]');
+      const owner = combo ? el.getAttribute('aria-controls') || el.getAttribute('aria-owns') : '';
+      const list = combo ? byId(el, owner) : el;
+      const options = list ? [...list.querySelectorAll('[role=option]')] : [];
+      const selected = options.filter(o => o.getAttribute('aria-selected') === 'true');
+      if (el.getAttribute('aria-multiselectable') === 'true' || selected.length > 1) {
+        blockers.push(named(el) || 'Multiple selection');
+        continue;
+      }
+      const display = combo && el.tagName !== 'INPUT' ? squash(el.textContent) : '';
+      const placeholder = /^(choose|select)( an?)?( option)?[.…]*$/i.test(display);
+      fields.push({type: combo ? 'combobox' : 'listbox', label:named(el), section:section(el),
+        required:required(el), selector:selector(el), hint:hint(el), owner:owner || '',
+        value:squash(selected[0]?.textContent || el.value || el.getAttribute('aria-valuetext') ||
+          (placeholder ? '' : display)),
+        options:options.filter(o => o.getAttribute('aria-disabled') !== 'true')
+          .map(o => squash(o.textContent))});
+    } else if (el.isContentEditable) {
+      if (el.parentElement?.isContentEditable) continue;
+      fields.push({type:'textarea', label:named(el), section:section(el), required:required(el),
+        selector:selector(el), hint:hint(el), value:el.innerText.trim(), options:[]});
+    } else if (el.matches('input[type=radio],input[type=checkbox]')) {
       const key = `${el.type}:${el.name || tag(el)}:${el.form ? tag(el.form) : ""}`;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(el);
@@ -141,10 +194,6 @@ EXTRACT = r"""() => {
       fields.push({ type: 'ariaradio', label: named(el), question: squash(el.closest('div')?.parentElement?.parentElement?.querySelector('p')?.textContent), section: section(el), required: false,
         selector: selector(el), options: options.map((o) => squash(o.textContent)), hint: '',
         value: squash(options.find((o) => o.getAttribute('aria-checked') === 'true')?.textContent) });
-    } else if (el.matches('input[role=combobox]')) {
-      const list = byId(el, el.getAttribute('aria-controls'));
-      fields.push({ type: 'combobox', label: named(el), section: section(el), required: required(el), selector: selector(el), hint: hint(el), value: el.value,
-        options: list ? [...list.querySelectorAll('[role=option]')].map((o) => squash(o.textContent)) : [] });
     } else if (el.matches('select')) {
       const opts = [...el.options].filter((o) => o.value !== '' || o.text.trim());
       const real = opts.filter((o, i) => !(i === 0 && (o.value === '' || /^(choose|select)/i.test(o.text))));
@@ -175,13 +224,31 @@ EXTRACT = r"""() => {
   const buttons = els.filter((e) => (e.tagName === 'BUTTON' || e.matches('input[type=button],input[type=submit]')) && shown(e));
   for (const old of document.querySelectorAll('[data-ff-next]'))
     old.removeAttribute('data-ff-next');
-  const next = buttons.find(b => b.type === 'button' && !b.disabled &&
+  const candidates = buttons.filter(b => b.type === 'button' && !b.disabled &&
+    b.getAttribute('aria-disabled') !== 'true' &&
     /^(next|continue)( step)?(?:\s*[→\u203a»>])?$/i.test(squash(b.textContent || b.value)));
+  const next = candidates.length === 1 && candidates[0];
+  if (candidates.length > 1) blockers.push('Multiple possible Next buttons');
   if (next) next.dataset.ffNext = '1';
   const alert = els.filter((e) => e.getAttribute('role') === 'alert').map((e) => squash(e.textContent)).filter(Boolean)[0] || '';
   const dormant = els.some(e =>
     e.matches('input,select,textarea') && editable(e) && !shown(e));
-  return { dormant, fields: fields.filter((f) => f.selector && (f.label || f.question)),
+  for (const f of fields) {
+    if (!f.label && !f.question && f.required && !f.value) blockers.push('Unlabelled required control');
+    const control = quick.get(f.selector);
+    if (control?.value && (control.validity?.valid === false ||
+        control.getAttribute('aria-invalid') === 'true')) blockers.push(f.label || 'Invalid field');
+  }
+  window.__ffWatch?.disconnect();
+  const watch = new MutationObserver(() => quick.clear());
+  watch.observe(document, {attributes:true,childList:true,subtree:true,characterData:true});
+  window.__ffWatch = watch;
+  window.__ffCurrent = items => !watch.takeRecords().length && items.every(([selector,value]) => {
+    const e = quick.get(selector);
+    return e && e.isConnected && e.value === value && shown(e) && editable(e);
+  });
+  const reactive = els.some(e => e.matches('[oninput],[onchange],[aria-busy=true]'));
+  return { dormant, reactive, uploads, blockers, fields: fields.filter((f) => f.selector && (f.label || f.question)),
     has_next: !!next, alert, title: document.title };
 }"""
 
@@ -206,6 +273,7 @@ class Field:
     autocomplete: str = ""
     edited: bool = False
     plain: bool = False
+    owner: str = ""
     scope: str = ""
     paired: bool = False
     incomplete_group: bool = False
@@ -237,11 +305,23 @@ class FormSchema:
     alert: str
     frames: list[Any]
     dormant: bool = False
+    uploads: list[dict[str, Any]] = field(default_factory=list)
+    blockers: list[str] = field(default_factory=list)
+    reactive: bool = False
+
+    def unresolved(self) -> list[str]:
+        return [
+            *self.blockers,
+            *(u["label"] for u in self.uploads if u["required"] and not u["occupied"]),
+            *(f.asked() for f in self.fields if f.required and not f.occupied()),
+        ]
 
     def to_dict(self) -> dict:
         return {
             "fields": [asdict(f) for f in self.fields],
             "has_next": self.has_next,
+            "uploads": self.uploads,
+            "blockers": self.blockers,
             "alert": self.alert,
         }
 
@@ -249,12 +329,18 @@ class FormSchema:
 def inspect_form(page: Page) -> FormSchema:
     """One schema across the page and its same-origin frames. Each field's key stays the same between inspections."""
     fields: list[Field] = []
+    uploads: list[dict[str, Any]] = []
+    blockers: list[str] = []
+    reactive = False
     has_next, alert, frames, dormant = False, "", list(page.frames), False
     for index, frame in enumerate(frames):
         try:
             found = frame.evaluate(EXTRACT)
         except Error as exc:
             raise RuntimeError(f"Cannot inspect form frame {index}") from exc
+        uploads.extend({**u, "frame": index} for u in found["uploads"])
+        blockers.extend(found["blockers"])
+        reactive = reactive or found["reactive"]
         dormant = dormant or found["dormant"]
         has_next = has_next or (found["has_next"] and index == 0)
         alert = alert or found["alert"]
@@ -271,6 +357,8 @@ def inspect_form(page: Page) -> FormSchema:
                 row.get("question"),
                 row.get("autocomplete"),
             ]
+            if row.get("owner"):
+                key.append(row["owner"])
             fields.append(Field(key=repr(key), frame=index, **row))
         mark_components(fields[start:])
-    return FormSchema(fields, has_next, alert, frames, dormant)
+    return FormSchema(fields, has_next, alert, frames, dormant, uploads, blockers, reactive)

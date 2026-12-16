@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from .direct import SEX, STATES, other_person
 from .inspect_form import Field
+from .mappings import option_for
 from .projections import birth_part, measurement, projection, smoking_field
 from .related import related_field, related_value
 
@@ -103,6 +104,10 @@ def _supported(field: Field, value: Any, cited: dict[str, str], record: Any) -> 
             if projected is not None:
                 sources.append(projected)
             continue
+        if field.options and isinstance(original, str) and not other_person(field):
+            translated = option_for(field, record, key, original)
+            if translated:
+                sources.append(translated)
         sources.extend(_source_values(key, original, raw, fact=ref in record.facts))
     if (
         len(cited) > 1
@@ -142,7 +147,7 @@ def validate(field: Field, answer: dict[str, Any] | None, record: Any) -> dict[s
         return hold("needs_review", f"cited fact is not current: {', '.join(held)}")
     sources = {ref: text for ref, (_, text) in usable.items()}
     evidence = [ref for ref, (status, _) in usable.items() if status == "known"]
-    if field.type in ("select", "radio", "combobox", "ariaradio"):
+    if field.type in ("select", "radio", "combobox", "ariaradio", "listbox"):
         choice = _option(value, field.options)
         if choice is None:
             return hold("needs_review", f"{value!r} is not one of the options")

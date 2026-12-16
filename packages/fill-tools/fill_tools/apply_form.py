@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
-from playwright.sync_api import Page
+from playwright.sync_api import Error, Locator, Page
 
-from .inspect_form import Field
+from .inspect_form import Field, FormSchema, inspect_form
 
 WRITE_TEXT = r"""plan => {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -15,9 +16,10 @@ WRITE_TEXT = r"""plan => {
   changed.observe(document, {subtree:true, childList:true, attributes:true, characterData:true});
   const written = [];
   try {
-    for (const [selector, text] of plan) {
+    for (const [selector, text, kind] of plan) {
       const el = document.querySelector(selector);
-      if (!el || el.type !== 'text' || el.value || el.matches(':disabled,[readonly]') ||
+      if (!el || !['text','email','url'].includes(kind) || el.type !== kind ||
+          el.value || el.matches(':disabled,[readonly]') ||
           !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible' ||
           el.closest('[hidden],[aria-hidden=true]')) break;
       setter.call(el, text);
@@ -27,9 +29,10 @@ WRITE_TEXT = r"""plan => {
       if (el.isConnected && el.value === text)
         el.dispatchEvent(new Event('change', {bubbles:true}));
       written.push([el, text]);
-      if (changed.takeRecords().length || !el.isConnected || el.value !== text) break;
+      if (changed.takeRecords().length || !el.isConnected ||
+          el.value !== text || !el.validity.valid) break;
     }
-    return written.map(([el, text]) => el.isConnected && el.value === text);
+    return written.map(([el, text]) => el.isConnected && el.value === text && el.validity.valid);
   } finally {
     changed.disconnect();
   }
@@ -43,25 +46,111 @@ def apply_batch(page: Page, plan: list[tuple[Field, str]]) -> list[bool]:
     frame = plan[0][0].frame
     if any(not field.plain or field.frame != frame or field.occupied() for field, _ in plan):
         raise ValueError("Batch requires empty plain text fields in one frame")
-    return page.frames[frame].evaluate(WRITE_TEXT, [(f.selector, value) for f, value in plan])
+    return page.frames[frame].evaluate(
+        WRITE_TEXT, [(f.selector, value, f.type) for f, value in plan]
+    )
+
+
+def needs_observation(page: Page, schema: FormSchema) -> bool:
+    if schema.reactive or len(schema.frames) > 1:
+        return True
+    if schema.has_next:
+        return False
+    if schema.dormant or page.evaluate("!!document.scripts.length"):
+        return True
+    try:
+        connection = page.context.new_cdp_session(page)
+        try:
+            events: list[tuple[str, str, bool]] = []
+            for root in ("document", "window"):
+                node = connection.send("Runtime.evaluate", {"expression": root})["result"]
+                result = connection.send(
+                    "DOMDebugger.getEventListeners",
+                    {"objectId": node["objectId"], "depth": -1, "pierce": True},
+                )
+                events.extend(
+                    (root, item["type"], item["useCapture"])
+                    for item in result["listeners"]
+                    if item["type"] != "submit"
+                )
+            return sorted(events) != [("document", "change", True), ("document", "input", True)]
+        finally:
+            connection.detach()
+    except Error:
+        return True
 
 
 def wait_for_reveal(page: Page) -> None:
     page.evaluate("""() => new Promise(resolve => {
-      const hidden = Array.from(document.querySelectorAll('input:not([type=hidden]),select,textarea'))
-        .filter(e => !e.getClientRects().length);
-      if (!hidden.length) return resolve();
-      const done = () => { clearTimeout(timer); watcher.disconnect(); resolve(); };
-      const watcher = new MutationObserver(() => {
-        if (hidden.some(e => e.isConnected && e.getClientRects().length)) done();
+      const start = performance.now();
+      let timer;
+      const done = () => {
+        clearTimeout(timer);
+        clearTimeout(limit);
+        observer.disconnect();
+        resolve();
+      };
+      const limit = setTimeout(done, 800);
+      const observer = new MutationObserver(() => {
+        clearTimeout(timer);
+        const elapsed = performance.now() - start;
+        timer = setTimeout(done, Math.min(800 - elapsed, Math.max(80, 350 - elapsed)));
       });
-      const timer = setTimeout(done, 450);
-      watcher.observe(document, {attributes:true, subtree:true, childList:true});
+      observer.observe(document, {subtree:true, childList:true, attributes:true});
+      timer = setTimeout(done, 350);
     })""")
 
 
+def unchanged(page: Page, fields: list[Field]) -> bool:
+    if len(page.frames) != 1 or any(f.frame or f.component_group for f in fields):
+        return False
+    return bool(
+        page.evaluate(
+            "xs => window.__ffCurrent?.(xs) || false",
+            [(f.selector, f.value) for f in fields],
+        )
+    )
+
+
+def _choose(page: Page, field: Field, box: Locator, value: str) -> None:
+    popup = box
+    if field.type == "combobox":
+        if not field.owner or any(c.isspace() for c in field.owner):
+            raise ValueError("Cannot identify a unique list for this control")
+        owner = page.frames[field.frame].evaluate("id => CSS.escape(id)", field.owner)
+        popup = page.frames[field.frame].locator(f"#{owner}[role=listbox]")
+        box.click(timeout=2000)
+        if box.evaluate("e => e.matches('input:not([readonly])')"):
+            box.fill(value, timeout=2000)
+        popup.wait_for(state="visible", timeout=2000)
+        if (
+            box.evaluate("e => e.getAttribute('aria-controls') || e.getAttribute('aria-owns')")
+            != field.owner
+        ):
+            raise ValueError("Dropdown changed while opening")
+    option = popup.get_by_role("option", name=value, exact=True)
+    option.wait_for(state="visible", timeout=2000)
+    if option.is_disabled():
+        raise ValueError("Option unavailable")
+    expanded = box.get_attribute("aria-expanded")
+    option.click(timeout=2000)
+    until = time.monotonic() + 0.5
+    while time.monotonic() < until:
+        selected = popup.get_by_role(
+            "option", name=value, exact=True, selected=True, include_hidden=True
+        )
+        if selected.count() == 1 or (
+            expanded == "true"
+            and box.get_attribute("aria-expanded", timeout=500) == "false"
+            and not popup.is_visible()
+        ):
+            return
+        page.wait_for_timeout(25)
+    raise ValueError("The widget did not confirm selection")
+
+
 def _locator(page, field):
-    return page.frames[field.frame].locator(field.selector).first
+    return page.frames[field.frame].locator(field.selector)
 
 
 def _radio(page, field, value) -> None:
@@ -71,6 +160,11 @@ def _radio(page, field, value) -> None:
 
 def apply_field(page: Page, field: Field, value: Any) -> None:
     box = _locator(page, field)
+    if (
+        field.type in {"select", "radio", "ariaradio", "combobox", "listbox"}
+        and field.options.count(value) > 1
+    ):
+        raise ValueError("Ambiguous option")
     if field.type == "radio":
         _radio(page, field, value)
     elif field.type == "checks":
@@ -82,10 +176,8 @@ def apply_field(page: Page, field: Field, value: Any) -> None:
         box.select_option(label=value)
     elif field.type == "ariaradio":
         box.get_by_role("radio", name=value, exact=True).click()
-    elif field.type == "combobox":
-        box.click()
-        box.fill(value)
-        page.frames[field.frame].get_by_role("option", name=value, exact=True).first.click()
+    elif field.type in {"combobox", "listbox"}:
+        _choose(page, field, box, value)
     elif field.type == "repeat":
         for index, row in enumerate(value):
             if index >= field.rows:
@@ -100,7 +192,10 @@ def apply_field(page: Page, field: Field, value: Any) -> None:
                     label, next((v for k, v in row.items() if k.lower() == label.lower()), "")
                 )
                 if text not in (None, ""):
-                    inputs.nth(index * width + column).fill(str(text))
+                    cell = inputs.nth(index * width + column)
+                    if cell.input_value(timeout=1500) or not cell.is_visible():
+                        raise ValueError("Row changed or already contains data")
+                    cell.fill(str(text), timeout=1500)
     else:
         box.fill(", ".join(map(str, value)) if isinstance(value, list) else str(value))
 
@@ -132,17 +227,17 @@ def same(field: Field, wanted: Any, got: Any) -> bool:
     return str(got) == str(wanted)
 
 
-def click_next(page) -> None:
-    """Only a control the inspector marked as Next, and never a submit button."""
-    target = page.frames[0].locator('[data-ff-next="1"]:not([type=submit])').first
-    target.click()
-    page.evaluate("""() => new Promise(resolve => {
-      const next = document.querySelector('[data-ff-next="1"]');
-      const complete = () => !next || !next.getClientRects().length ||
-        document.querySelector('[role=alert]')?.textContent.trim();
-      if (complete()) return resolve();
-      const done = () => { clearTimeout(timer); watcher.disconnect(); resolve(); };
-      const watcher = new MutationObserver(() => { if (complete()) done(); });
-      const timer = setTimeout(done, 1500);
-      watcher.observe(document, {attributes:true, subtree:true, childList:true});
-    })""")
+def click_next(page: Page, before: FormSchema) -> FormSchema:
+    if before.unresolved() or not before.has_next:
+        raise ValueError("Resolve required controls before advancing")
+    previous = {f.key for f in before.fields}
+    target = page.frames[0].locator('[data-ff-next="1"][type=button]')
+    target.click(timeout=2500)
+    deadline = time.monotonic() + 1.5
+    while True:
+        after = inspect_form(page)
+        if after.alert or time.monotonic() >= deadline:
+            return after
+        if (after.fields or after.uploads) and {f.key for f in after.fields} != previous:
+            return after
+        page.wait_for_timeout(40)

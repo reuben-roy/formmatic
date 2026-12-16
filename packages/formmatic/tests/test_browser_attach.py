@@ -20,6 +20,7 @@ from importlib import import_module
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).resolve().parent
@@ -821,3 +822,305 @@ def test_list_evidence_and_status(tmp_path: Path) -> None:
             page.locator("textarea,select").evaluate_all("xs => xs.map(x => x.value)") == [""] * 5
         )
         browser_instance.close()
+
+
+def test_dynamic_controls(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    record.write_text(
+        json.dumps(
+            {
+                "demographics": {"given_name": "Robin", "family_name": "Lane"},
+                "contact": {"email": "robin@example.test", "address": {"city": "Oakland"}},
+            }
+        )
+    )
+    with (
+        mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}),
+        sync_playwright() as pw,
+        pw.chromium.launch() as instance,
+    ):
+        page = instance.new_page()
+        page.set_default_timeout(2000)
+
+        def read(html: str):
+            page.goto("about:blank")
+            page.set_content(html)
+            return session.Session(Config(record=str(record)), page).read()
+
+        read(
+            '<fieldset><legend>Guar\u200bdian</legend><input aria-label="First name"></fieldset>'
+            '<input aria-label="Applicant\u2019s first name">'
+            '<input aria-label="E\u2011mail">'
+            '<input aria-label="Pre\u0301nom"><input aria-label="Last\u200b name">'
+        )
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            "",
+            "Robin",
+            "robin@example.test",
+            "Robin",
+            "Lane",
+        ], "invisible guardian must stay empty"
+        report = read(
+            """<input aria-label="First name" oninput="setTimeout(()=>
+            document.body.insertAdjacentHTML('beforeend',
+            '<input aria-label=Email required>'),250)">"""
+        )
+        assert report["status"] == "done" and page.locator("input").count() == 2
+        assert page.locator("input").last.input_value() == "robin@example.test"
+        page.goto("about:blank")
+        page.set_content('<input aria-label="First name">')
+        page.evaluate("""() => document.querySelector('input').addEventListener('input',
+          () => setTimeout(()=>document.body.insertAdjacentHTML('beforeend',
+            '<input aria-label=Email>'),250),{once:true})""")
+        session.Session(Config(record=str(record)), page).read()
+        assert page.locator("input").last.input_value() == "robin@example.test"
+        report = read('<input aria-label="First name" oninput="this.remove()">')
+        assert report["status"] == "incomplete" and report["unconfirmed"] == ["First name"]
+        assert report["filled"]["record"] == 0 and not report["answers"]
+        report = read("""<label>Identification<input required type=file hidden></label>""")
+        assert report["status"] == "incomplete" and report["blocked"] == ["Identification"]
+        report = read("""<button type=button role=combobox aria-controls=cities
+            aria-label=City>Select</button><div role=listbox id=cities>
+            <div role=option onclick="this.setAttribute('aria-selected','true')">
+            Oakland</div></div>""")
+        assert report["status"] == "done" and report["filled"]["record"] == 1
+        report = read(
+            """<input type=file required aria-label="Resume">
+            <button type=button onclick="window.advanced=true">Continue</button>"""
+        )
+        assert (
+            report["status"] == "incomplete"
+            and report["blocked"]
+            and not page.evaluate("window.advanced")
+        )
+        report = read("""<div role=listbox>
+            <div role=option onclick="window.wrong=true">Oakland</div></div>
+        <input role=combobox aria-controls=mine aria-label=City>
+        <div role=listbox id=mine>
+            <div role=option onclick="
+            window.right=true;this.setAttribute('aria-selected','true')">Oakland</div></div>""")
+        assert report["status"] == "done" and page.evaluate("window.right && !window.wrong")
+        report = read("""<input role=combobox aria-controls=mine aria-label=City>
+        <div role=listbox id=mine><div role=option>Oakland</div></div>""")
+        assert report["status"] == "incomplete"
+        report = read("""<div contenteditable=true role=textbox aria-label="First name"></div>
+        <div role=listbox aria-label=City>
+            <div role=option onclick="this.setAttribute('aria-selected','true')">
+            Oakland</div></div>""")
+        assert report["status"] == "done" and page.locator("[role=textbox]").inner_text() == "Robin"
+        assert page.locator("[role=option]").get_attribute("aria-selected") == "true"
+        started = time.monotonic()
+        report = read(
+            """<input aria-label="First name">
+            <button type=button onclick="
+            document.querySelector('input').outerHTML='<input aria-label=Email>';
+            this.disabled=true">Next</button>"""
+        )
+        assert report["status"] == "done" and report["steps"] == 1
+        assert page.locator("input").input_value() == "robin@example.test"
+        assert time.monotonic() - started < 1.45
+        with mock.patch.object(session, "inspect_form", wraps=session.inspect_form) as scan:
+            read("<input type=email aria-label=Email>" * 25)
+            assert scan.call_count <= 3
+            assert page.locator("input").evaluate_all(
+                "xs=>xs.every(x=>x.value==='robin@example.test')"
+            )
+        with mock.patch.object(session, "inspect_form", wraps=session.inspect_form) as scan:
+            read("<input type=email maxlength=80 aria-label=Email>" * 10)
+            assert scan.call_count <= 3
+            assert page.locator("input").evaluate_all(
+                "xs=>xs.every(x=>x.value==='robin@example.test')"
+            )
+        read("""<input type=email aria-label=Email oninput="
+            document.querySelector('legend').textContent='Guardian'">
+        <fieldset><legend>Applicant</legend><input aria-label="First name"></fieldset>""")
+        assert page.locator("input").last.input_value() == ""
+
+
+def test_mapping_and_history(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    config = Config(record=str(tmp_path / "record.json"))
+    rules = tmp_path / "rules.json"
+    rules.write_text(
+        json.dumps(
+            [
+                {
+                    "key": "travel.meal",
+                    "labels": ["Food choice"],
+                    "section": "Trip",
+                    "options": {"vegan": "Plant based"},
+                    "exclude": ["Guest"],
+                }
+            ]
+        )
+    )
+    facts = [
+        ("travel.meal", "vegan"),
+        ("social.github_url", "https://example.test/robin"),
+        (
+            "work.history",
+            [{"employer": "ABC", "title": "Engineer"}, {"employer": "XYZ", "title": "Writer"}],
+        ),
+        ("education.history", [{"school": "Example College", "degree": "BSc"}]),
+    ]
+    data = {"facts": [{"id": f"P{i}", "fact_key": k, "value": v} for i, (k, v) in enumerate(facts)]}
+    Path(config.record).write_text(json.dumps(data))
+    with (
+        mock.patch.dict(
+            os.environ, {"FORMMATIC_HOME": str(tmp_path), "FORMMATIC_MAPPINGS": str(rules)}
+        ),
+        sync_playwright() as pw,
+        pw.chromium.launch() as instance,
+    ):
+        page = instance.new_page()
+        page.set_default_timeout(1800)
+        page.set_content("""
+        <fieldset><legend>Trip</legend><select aria-label="Food choice">
+          <option value="">Choose</option><option>Plant based</option></select></fieldset>
+        <input type=url aria-label="GitHub URL">
+        <fieldset><legend>Employment history</legend>
+        <div><div><label>Company<input></label><label>Job title<input></label></div></div>
+        <button type=button onclick="const box=this.previousElementSibling;
+        const copy=box.firstElementChild.cloneNode(true);
+        copy.querySelectorAll('input').forEach(e=>e.value='');box.append(copy)">Add job</button>
+        </fieldset>
+        <fieldset><legend>Education history</legend>
+        <div><div><label>School<input></label><label>Degree<input></label></div></div>
+        <button type=button>Add school</button></fieldset>
+        <fieldset><legend>Guardian</legend><input aria-label="GitHub profile">
+        <input aria-label="Food choice"></fieldset>
+        """)
+        flow = session.Session(config, page)
+        reply = flow.read()
+        assert page.locator("select,input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            "Plant based",
+            "https://example.test/robin",
+            "ABC",
+            "Engineer",
+            "XYZ",
+            "Writer",
+            "Example College",
+            "BSc",
+            "",
+            "",
+        ]
+        assert len(reply["questions"]) == 2 and not flow.state["errors"]
+        assert flow.state["by"]["record"] == 4
+        page.goto("about:blank")
+        page.set_content('<input aria-label="GitHub URL"><input aria-label="Food choice">')
+        data["facts"][1]["valid_until"] = "2001-01-01"
+        Path(config.record).write_text(json.dumps(data))
+        assert len(session.Session(config, page).read()["questions"]) == 2
+        rules.write_text('[{"key":"bank.account","labels":["Food choice"]}]')
+        with pytest.raises(ValueError, match="Invalid mapping"):
+            session.Session(config, page)
+
+
+def test_authorized_attachment(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    documents = import_module("formmatic.documents")
+    path = tmp_path / "example.pdf"
+    path.write_bytes(b"%PDF-1.4\nsynthetic\n%%EOF")
+    origin = "https://form.example.test"
+    with (
+        mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}),
+        sync_playwright() as pw,
+        pw.chromium.launch() as instance,
+    ):
+        page = instance.new_page()
+        html = '<input id=cv aria-label="Resume" type=file required accept=".pdf">'
+        page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=html))
+        page.goto(origin)
+        flow = session.Session(Config(record=str(tmp_path / "r.json")), page)
+        report = flow.read()
+        key = report["uploads"][0]["id"]
+        assert report["blocked"] == ["Resume"]
+        with pytest.raises(ValueError, match="origin"):
+            documents.attach(page, flow.path.name, key, path, "https://wrong.example.test")
+        path.write_bytes(b"not a document")
+        with pytest.raises(ValueError, match="header"):
+            documents.attach(page, flow.path.name, key, path, origin)
+        path.write_bytes(b"%PDF-1.4\nsynthetic\n%%EOF")
+        page.evaluate("cv.replaceWith(cv.cloneNode())")
+        with pytest.raises(ValueError, match="Stale"):
+            documents.attach(page, flow.path.name, key, path, origin)
+        key = flow.read()["uploads"][0]["id"]
+        assert documents.attach(page, flow.path.name, key, path, origin)["status"] == "attached"
+        assert flow.read()["status"] == "done"
+        with pytest.raises(ValueError, match="occupied"):
+            documents.attach(page, flow.path.name, key, path, origin)
+        assert str(path) not in flow.path.read_text()
+        page.reload()
+        flow = session.Session(flow.config, page)
+        key = flow.read()["uploads"][0]["id"]
+        page.evaluate("""() => {
+            cv.onchange=()=>setTimeout(()=>{
+                const fresh=cv.cloneNode();
+                fresh.value="";
+                cv.replaceWith(fresh);
+            },200);
+        }""")
+        with pytest.raises(ValueError, match="retain"):
+            documents.attach(page, flow.path.name, key, path, origin)
+
+
+def test_exact_line_evidence(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "example.json"
+    record.write_text(
+        json.dumps({"facts": [{"fact_key": "pet.breed", "id": "P1", "value": "Beagle"}]})
+    )
+    with (
+        mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}),
+        sync_playwright() as pw,
+        pw.chromium.launch() as instance,
+    ):
+        for suffix in [" amended", ""]:
+            page = instance.new_page()
+            page.set_content("<label>Pet breed<input></label>")
+            flow = session.Session(Config(record=str(record)), page, compact=True)
+            query = flow.read()
+            batch = [{"id": "q1", "value": "Beagle", "evidence": query["record"] + suffix}]
+            flow.answer(batch, revision=query["revision"])
+            assert page.locator("input").input_value() == ("" if suffix else "Beagle")
+            if not suffix:
+                assert flow.state["answers"][0]["evidence_fact_ids"] == ["P1"]
+
+
+def test_attach_cli(tmp_path: Path) -> None:
+    with sync_playwright() as pw:
+        profile = tmp_path / "chrome"
+        ctx = pw.chromium.launch_persistent_context(profile, args=["--remote-debugging-port=0"])
+        page = ctx.pages[0]
+        origin = "https://attachments.example.test"
+        page.route(
+            "**/*",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body="""
+            <form onsubmit="window.sent=true;return false">
+            <label>Cover letter<input type=file accept="application/pdf" required></label>
+            <button>Submit</button></form>""",
+            ),
+        )
+        page.goto(origin)
+        port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
+        env = {
+            k: v for k, v in os.environ.items() if not k.startswith(("FORMMATIC_", "FORM_MEMORY_"))
+        }
+        env.update(FORMMATIC_HOME=str(tmp_path), FORMMATIC_CDP=f"http://127.0.0.1:{port}")
+        command = [sys.executable, "-m", "formmatic"]
+        report = json.loads(
+            subprocess.check_output([*command, "fill", "--compact"], env=env, timeout=15)
+        )
+        assert report["blocked"] == ["Cover letter"]
+        path = tmp_path / "cover.pdf"
+        path.write_bytes(b"%PDF-1.4\nsynthetic\n%%EOF")
+        attach = [*command, "attach", report["uploads"][0]["id"], str(path), "--origin", origin]
+        denied = subprocess.run(attach, env=env, capture_output=True, timeout=15, check=False)
+        assert denied.returncode != 0 and page.locator("input").evaluate("e=>e.files.length") == 0
+        reply = json.loads(subprocess.check_output([*attach, "--yes"], env=env, timeout=15))
+        assert reply["status"] == "attached" and not page.evaluate("window.sent")
+        assert page.locator("input").evaluate("e=>e.files[0].name") == "cover.pdf"
+        ctx.close()

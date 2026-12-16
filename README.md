@@ -44,6 +44,57 @@ The opt-in affects direct matching. It does not clear previously verified answer
 
 See the [first-call benchmark and reproduction steps](docs/efficiency-audit.md#first-call-coverage-follow-up).
 
+### Matching your own field labels
+
+A mapping tells Formmatic which fact answers a question. For example, “GitHub URL” and “GitHub profile” both use `social.github_url`. Store a value once with `formmatic fact social.github_url https://github.com/example`. Built-in rules also recognize `social.linkedin_url`, `social.portfolio_url`, `contact.address.line2`, `work.title`, `education.degree`, `education.major` and email confirmation. A saved address line 2 is a separate field. A missing unit number stays blank.
+
+To add your own labels, set `FORMMATIC_MAPPINGS` to the absolute path of a local JSON file in the CLI or MCP process environment. Only use a file you trust. Restart the MCP host after changing its environment. The following file reuses a saved meal preference on trip forms.
+
+```json
+[
+  {
+    "key": "travel.meal",
+    "labels": ["Food choice", "Meal selection"],
+    "section": "Trip",
+    "exclude": ["Guest"],
+    "options": {"vegan": "Plant based"}
+  }
+]
+```
+
+Save the preference with `formmatic fact travel.meal vegan`. The section must match the full heading path when supplied. Exclusions match text within the question or its section. The option translation applies only when the page offers that exact choice once. Omit those three properties for a simple alias. Duplicate labels, sensitive keys and conflicting matches are rejected or held. The normal freshness and citation checks still run. Rules govern direct matching. They do not erase saved answers or prevent an agent from proposing an independently supported answer.
+
+For repeating employment or education history, store one current fact per history with an ordered array of complete rows. Use `work.history` with `employer`, `title`, `start` and `end`, or `education.history` with `school`, `degree`, `major` and `year`. For example, a two-column work history can use the following command.
+
+```sh
+formmatic fact work.history '[{"employer":"Example Co","title":"Analyst"}]'
+```
+
+Automatic entry starts from a single empty row and an Add button, with a limit of 20 records. All displayed columns must have known values. Check the entries after the site redraws the rows.
+
+### Attach a document
+
+An empty required upload blocks Continue and completion. The `uploads` list identifies visible file inputs in the main document. Choosing a file can immediately disclose it to the website even without pressing Submit. Confirm the exact document, field and destination first.
+
+```sh
+formmatic attach UPLOAD_ID /absolute/path/to/resume.pdf --origin https://example.com --yes
+formmatic fill --compact
+```
+
+Use the upload ID returned by the latest read of the current tab. A replaced control needs a fresh ID. This command accepts a regular PDF, PNG or JPEG up to 10 MiB, checks the file header and the site's accepted types, and refuses to replace an existing file. It verifies the name, type and content digest twice after selection. This verifies the browser's attachment only. If the page removes it, check the website before retrying. Handle hidden upload widgets and embedded uploads directly on the page. File paths are accepted only by the explicit CLI command.
+
+### Reproduce the local model comparison
+
+Start Ollama with the models already installed. From this checkout, run the following command with the tags available locally.
+
+```sh
+uv run --frozen python bench/local_pairs.py --repeats 2 qwen3.5:4B gemma4:e4b qwen3.6:35b-a3b
+```
+
+The benchmark uses 11 short synthetic forms, a fictional profile and a fresh browser document per run. It alternates the order within each pair. The plain arm reads labels and types with Playwright, asks the model for answers from the full record, then applies its values. The Formmatic arm calls the production compact session and asks the same model about remaining questions using scoped evidence. Both use the same instructions and at most one model call per form, with thinking disabled and temperature zero. Neither arm uses remembered answers. The scorer compares final browser values including fields expected to stay blank.
+
+Each JSON line gives elapsed seconds from inspection through writing, prompt and generation counts reported by Ollama, correct and wrong writes, and whether all fields matched. Model loading, page creation, scoring, retries and human review are outside the timed interval. A zero-token result means no inference was needed. These deliberately short forms exercise a different workload from the 520-case coverage corpus and full interactive agents.
+
 ## What is in this repository
 
 | Path | What it is |

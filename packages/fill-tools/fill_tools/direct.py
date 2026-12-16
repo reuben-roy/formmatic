@@ -9,6 +9,7 @@ from typing import Any
 from form_memory.text import canonical, refuse_reason
 
 from .inspect_form import Field
+from .mappings import mapped, normalized
 from .projections import birth_part, measurement, projection, smoking_field
 from .record_lists import list_answer
 from .related import contact_answer
@@ -145,6 +146,9 @@ TYPES = {
     "select",
     "radio",
     "combobox",
+    "listbox",
+    "url",
+    "repeat",
     "ariaradio",
 }
 
@@ -375,10 +379,22 @@ def answer_from_record(field: Field, record: Any) -> dict[str, Any] | None:
         for part in (field.section, field.question, field.group, field.hint, field.label)
         if part
     )
+    if field.type == "repeat":
+        return None if OTHER.search(context) else mapped(field, record, path)
     if OTHER.search(context) or (
         ELSEWHERE.search(context) and (not path or path.startswith(("contact.", "demographics.")))
     ):
         return None
+    if normalized(field.label) in record.rules:
+        if (
+            normalized(field.label) == "current job title"
+            and path == "social.occupation"
+            and (record.by_key.get(path) or record.base.get(path))
+        ):
+            if record.by_key.get("work.title") or record.base.get("work.title"):
+                return None
+            return _plan_value(field, record, path, False)
+        return mapped(field, record, path)
     if path is None:
         return list_answer(field, record) if field.autocomplete in {"", "off"} else None
     return _plan_value(field, record, path, bool(measure) or smoking_field(field))

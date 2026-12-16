@@ -14,6 +14,8 @@ from collections import Counter
 from datetime import date
 from typing import Any, cast
 
+from .mappings import load_rules
+
 # Keyword hints for common question wordings. These are only hints: a fact is also
 # surfaced whenever its key (or the keys of a dict value) share a word with the
 # question, so arbitrary fact keys (loan.*, pet.*, travel.*) are never starved.
@@ -231,6 +233,7 @@ class Record:
             else []
         )
         self.data = data
+        self.rules = load_rules()
         self.base: dict[str, Any] = {}
         for section, value in data.items():
             # Benchmark bookkeeping markers are not facts about the person.
@@ -287,6 +290,21 @@ class Record:
         ]
         lines.extend(_fact_lines(matching, grouped=grouped))
         return "\n".join(lines)
+
+    def citations(self, supplied: Any) -> list[str]:
+        refs: list[Any] = [supplied] if isinstance(supplied, str) else supplied
+        if not isinstance(supplied, (str, list)) or not all(isinstance(ref, str) for ref in refs):
+            return []
+        result: list[str] = []
+        for ref in refs:
+            key, sep, _ = ref.partition(" ")
+            if (
+                sep and key in self.facts and _fact_lines([self.facts[key]], grouped=False) == [ref]
+            ) or (sep and key in self.base and ref == f"{key} = {self.base[key]}"):
+                result.append(key)
+            else:
+                result.append(ref)
+        return result
 
     def cited(self, ref: str) -> tuple[str, str] | None:
         """(status, text) for a citation, or None if it does not exist."""

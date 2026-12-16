@@ -14,7 +14,7 @@ from __future__ import annotations
 import time
 from collections import Counter
 
-from .apply_form import apply_field, click_next, same
+from .apply_form import apply_field, click_next, needs_observation, same, wait_for_reveal
 from .direct import answer_from_record
 from .inspect_form import inspect_form
 from .record import Record
@@ -55,6 +55,7 @@ def fill_form(
     direct: bool = True,
 ) -> dict:
     direct_keys: set[str] = set()
+    verified: set[str] = set()
     done: dict[str, dict] = {}
     labels: dict[str, str] = {}
     fields: dict[str, object] = {}
@@ -65,13 +66,22 @@ def fill_form(
         schema = inspect_form(page)
         new = [f for f in schema.fields if f.key not in done]
         if not new:
-            if not schema.has_next:
+            if not schema.has_next or schema.unresolved():
                 break
-            click_next(page)
-            after = inspect_form(page)
+            current = {f.key: f for f in schema.fields}
+            if any(
+                k not in verified
+                and c.get("decision") == "fill"
+                and (k not in current or not same(current[k], c["value"], current[k].value))
+                for k, c in done.items()
+            ):
+                errors.append("A value changed before Next")
+                break
+            after = click_next(page, schema)
             if after.alert or {f.key for f in after.fields} == {f.key for f in schema.fields}:
                 errors.append(after.alert or "Next did not advance")
                 break
+            verified.update(current)
             continue
         for field in new:
             labels[field.key] = field.label or field.question
@@ -118,6 +128,8 @@ def fill_form(
         unknown = [f for f in ask if f.key not in plan]
         if unknown and mapper is not None:
             plan.update(mapper(unknown, record))
+        observe = bool(plan) and needs_observation(page, schema)
+        previous_count = len(answers)
         for field in ask:
             checked = validate_external(field, plan.get(field.key), record)
             done[field.key] = checked
@@ -150,13 +162,16 @@ def fill_form(
                     "evidence_fact_ids": checked["evidence"],
                 }
             )
-    final = {f.key: f for f in inspect_form(page).fields}
+        if observe and len(answers) > previous_count:
+            wait_for_reveal(page)
+    latest = inspect_form(page)
+    final = {f.key: f for f in latest.fields}
     unconfirmed = [
         k
         for k, c in done.items()
         if c.get("decision") == "fill"
-        and k in final
-        and not same(final[k], c["value"], final[k].value)
+        and k not in verified
+        and (k not in final or not same(final[k], c["value"], final[k].value))
     ]
     usage_row = {key: 0 for key in _USAGE_KEYS}
     usage = getattr(mapper, "usage", None)
@@ -165,7 +180,7 @@ def fill_form(
     report = {
         "answers": answers,
         "needs_review": review,
-        "blocked": [],
+        "blocked": latest.unresolved(),
         "unconfirmed": [labels[k] for k in unconfirmed],
         "errors": errors,
         "seconds": round(time.perf_counter() - started, 2),
