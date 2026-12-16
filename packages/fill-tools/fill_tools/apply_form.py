@@ -158,6 +158,26 @@ def _radio(page, field, value) -> None:
     page.frames[field.frame].locator(field.selector).nth(index).check()
 
 
+def _fill_rows(box: Locator, field: Field, rows: list[dict[str, Any]]) -> None:
+    for index, row in enumerate(rows):
+        if index >= field.rows:
+            box.click()
+        scope = box.locator(
+            "xpath=ancestor::*[self::fieldset or self::div][.//input or .//textarea][1]"
+        )
+        inputs = scope.locator("input,textarea")
+        width = len(field.columns)
+        for column, label in enumerate(field.columns):
+            text = row.get(
+                label, next((v for k, v in row.items() if k.lower() == label.lower()), "")
+            )
+            if text not in (None, ""):
+                cell = inputs.nth(index * width + column)
+                if cell.input_value(timeout=1500) or not cell.is_visible():
+                    raise ValueError("Row changed or already contains data")
+                cell.fill(str(text), timeout=1500)
+
+
 def apply_field(page: Page, field: Field, value: Any) -> None:
     box = _locator(page, field)
     if (
@@ -179,23 +199,7 @@ def apply_field(page: Page, field: Field, value: Any) -> None:
     elif field.type in {"combobox", "listbox"}:
         _choose(page, field, box, value)
     elif field.type == "repeat":
-        for index, row in enumerate(value):
-            if index >= field.rows:
-                box.click()
-            scope = box.locator(
-                "xpath=ancestor::*[self::fieldset or self::div][.//input or .//textarea][1]"
-            )
-            inputs = scope.locator("input,textarea")
-            width = len(field.columns)
-            for column, label in enumerate(field.columns):
-                text = row.get(
-                    label, next((v for k, v in row.items() if k.lower() == label.lower()), "")
-                )
-                if text not in (None, ""):
-                    cell = inputs.nth(index * width + column)
-                    if cell.input_value(timeout=1500) or not cell.is_visible():
-                        raise ValueError("Row changed or already contains data")
-                    cell.fill(str(text), timeout=1500)
+        _fill_rows(box, field, value)
     else:
         box.fill(", ".join(map(str, value)) if isinstance(value, list) else str(value))
 

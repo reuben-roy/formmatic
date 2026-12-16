@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import time
 from collections import Counter
+from typing import Any
+
+from playwright.sync_api import Page
 
 from .apply_form import apply_field, click_next, needs_observation, same, wait_for_reveal
 from .direct import answer_from_record
-from .inspect_form import inspect_form
+from .inspect_form import FormSchema, inspect_form
 from .record import Record
 from .validate import validate, validate_external
 
@@ -44,6 +47,32 @@ def _request(field) -> dict:
     }
 
 
+def _unconfirmed(
+    schema: FormSchema, done: dict[str, dict[str, Any]], verified: set[str]
+) -> list[str]:
+    final = {f.key: f for f in schema.fields}
+    return [
+        k
+        for k, c in done.items()
+        if c.get("decision") == "fill"
+        and k not in verified
+        and (k not in final or not same(final[k], c["value"], final[k].value))
+    ]
+
+
+def _advance(
+    page: Page, schema: FormSchema, done: dict[str, dict[str, Any]], verified: set[str]
+) -> str | None:
+    if _unconfirmed(schema, done, verified):
+        return "A value changed before Next"
+    current = {f.key for f in schema.fields}
+    after = click_next(page, schema)
+    if after.alert or {f.key for f in after.fields} == current:
+        return after.alert or "Next did not advance"
+    verified.update(current)
+    return None
+
+
 def fill_form(
     page,
     record: Record,
@@ -56,7 +85,7 @@ def fill_form(
 ) -> dict:
     direct_keys: set[str] = set()
     verified: set[str] = set()
-    done: dict[str, dict] = {}
+    done: dict[str, dict[str, Any]] = {}
     labels: dict[str, str] = {}
     fields: dict[str, object] = {}
     recalled: dict[str, str] = {}
@@ -68,20 +97,10 @@ def fill_form(
         if not new:
             if not schema.has_next or schema.unresolved():
                 break
-            current = {f.key: f for f in schema.fields}
-            if any(
-                k not in verified
-                and c.get("decision") == "fill"
-                and (k not in current or not same(current[k], c["value"], current[k].value))
-                for k, c in done.items()
-            ):
-                errors.append("A value changed before Next")
+            error = _advance(page, schema, done, verified)
+            if error:
+                errors.append(error)
                 break
-            after = click_next(page, schema)
-            if after.alert or {f.key for f in after.fields} == {f.key for f in schema.fields}:
-                errors.append(after.alert or "Next did not advance")
-                break
-            verified.update(current)
             continue
         for field in new:
             labels[field.key] = field.label or field.question
@@ -165,14 +184,7 @@ def fill_form(
         if observe and len(answers) > previous_count:
             wait_for_reveal(page)
     latest = inspect_form(page)
-    final = {f.key: f for f in latest.fields}
-    unconfirmed = [
-        k
-        for k, c in done.items()
-        if c.get("decision") == "fill"
-        and k not in verified
-        and (k not in final or not same(final[k], c["value"], final[k].value))
-    ]
+    unconfirmed = _unconfirmed(latest, done, verified)
     usage_row = {key: 0 for key in _USAGE_KEYS}
     usage = getattr(mapper, "usage", None)
     if usage is not None and hasattr(usage, "row"):

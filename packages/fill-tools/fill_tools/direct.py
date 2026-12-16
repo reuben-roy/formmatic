@@ -359,6 +359,18 @@ def _project_fact(field: Field, record: Any, key: str) -> tuple[str, str] | None
     return (result, facts[0]["id"]) if result else None
 
 
+def _configured_answer(field: Field, record: Any, path: str | None) -> dict[str, Any] | None:
+    if (
+        normalized(field.label) == "current job title"
+        and path == "social.occupation"
+        and (record.by_key.get(path) or record.base.get(path))
+    ):
+        if record.by_key.get("work.title") or record.base.get("work.title"):
+            return None
+        return _plan_value(field, record, path, False)
+    return mapped(field, record, path)
+
+
 def answer_from_record(field: Field, record: Any) -> dict[str, Any] | None:
     """A fill-plan entry, as the model would write it, or None when code should not answer this field."""
     if field.type not in TYPES or field.occupied() or refuse_reason(field.label, field.section):
@@ -386,15 +398,7 @@ def answer_from_record(field: Field, record: Any) -> dict[str, Any] | None:
     ):
         return None
     if normalized(field.label) in record.rules:
-        if (
-            normalized(field.label) == "current job title"
-            and path == "social.occupation"
-            and (record.by_key.get(path) or record.base.get(path))
-        ):
-            if record.by_key.get("work.title") or record.base.get("work.title"):
-                return None
-            return _plan_value(field, record, path, False)
-        return mapped(field, record, path)
+        return _configured_answer(field, record, path)
     if path is None:
         return list_answer(field, record) if field.autocomplete in {"", "off"} else None
     return _plan_value(field, record, path, bool(measure) or smoking_field(field))
