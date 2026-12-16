@@ -73,6 +73,14 @@ def _advance(
     return None
 
 
+def _usage_row(mapper: Any) -> dict[str, Any]:
+    usage_row = {key: 0 for key in _USAGE_KEYS}
+    usage = getattr(mapper, "usage", None)
+    if usage is not None and hasattr(usage, "row"):
+        usage_row.update(usage.row())
+    return usage_row
+
+
 def fill_form(
     page,
     record: Record,
@@ -185,10 +193,6 @@ def fill_form(
             wait_for_reveal(page)
     latest = inspect_form(page)
     unconfirmed = _unconfirmed(latest, done, verified)
-    usage_row = {key: 0 for key in _USAGE_KEYS}
-    usage = getattr(mapper, "usage", None)
-    if usage is not None and hasattr(usage, "row"):
-        usage_row.update(usage.row())
     report = {
         "answers": answers,
         "needs_review": review,
@@ -197,7 +201,7 @@ def fill_form(
         "errors": errors,
         "seconds": round(time.perf_counter() - started, 2),
         "direct": len(direct_keys),
-        **usage_row,
+        **_usage_row(mapper),
     }
     if memory is not None:
         report["memory"] = _remember(
