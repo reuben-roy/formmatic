@@ -31,6 +31,7 @@ from fill_tools.apply_form import (
 from fill_tools.direct import answer_from_record, other_person
 from fill_tools.inspect_form import Field, FormSchema, inspect_form
 from fill_tools.record import Record
+from fill_tools.related import related_field
 from fill_tools.validate import validate, validate_external
 from form_memory.text import refuse_reason
 from playwright.sync_api import Page
@@ -396,12 +397,19 @@ class Session:
             self.state["started"],
             self.state["pending"],
             snapshot,
+            [
+                (key, field.separate, field.phone_channel)
+                for key, field in fields.items()
+                if field.separate or field.phone_channel
+            ],
             self.record.data,
             repr(self.record.rules),
         ]
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:20]
 
-    def answer(self, answers: list[Data], *, revision: str | None = None) -> Data:
+    def answer(
+        self, answers: list[Data], *, revision: str | None = None, remember: bool = True
+    ) -> Data:
         self.record = Record(record_file.load(self.config.record))
         schema = inspect_form(self.page)
         fields = {f.key: f for f in schema.fields}
@@ -444,7 +452,8 @@ class Session:
         for key in gone:  # a question the page removed after an earlier answer
             self.state["pending"].pop(key, None)
             self.state["done"][key] = {"decision": "skipped"}
-        self._remember(applied, given)
+        if remember:
+            self._remember(applied, given)
         return self.read()
 
     def _remember(self, applied: list[str], given: Data) -> None:
@@ -488,7 +497,8 @@ class Session:
             }
             sections.add(field.section)
             rows.append(row)
-            asked.append(field.asked())
+            if not field.separate and (not other_person(field) or related_field(field)):
+                asked.append(field.asked())
         self.state["questions_asked"] = max(
             self.state["questions_asked"], self.state["next_id"] - 1
         )

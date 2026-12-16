@@ -19,7 +19,7 @@ PATHS = [
     (r"(legal )?(first|given) name", "demographics.given_name"),
     (r"middle( names?)?", "demographics.middle_names"),
     (r"(legal )?((last|family) name|surname)", "demographics.family_name"),
-    (r"date of birth|birth ?date|birthday|dob", "demographics.date_of_birth"),
+    (r"date of birth|birth ?date|full birth date|birthday|dob", "demographics.date_of_birth"),
     (r"(birth )?sex|(sex|gender)( assigned)? at birth", "demographics.birth_sex"),
     (r"(current )?marital( status)?|relationship status", "demographics.marital_status"),
     (r"race( category)?", "demographics.race"),
@@ -29,6 +29,7 @@ PATHS = [
         r"(street|home|mailing|current|residential|present) address|street( address)?|address( line 1)?",
         "contact.address.line",
     ),
+    (r"house number and street address", "contact.address.line"),
     (r"city|town|town or city|city or town", "contact.address.city"),
     (r"state|state or province", "contact.address.state"),
     (r"country", "contact.address.country"),
@@ -72,7 +73,7 @@ SELF = re.compile(
 # Words in the label's section, group or question that move it off the person filling in the form.
 OTHER = re.compile(
     r"family history|other person|someone else|emergency|next of kin|\btheir\b|\bspouse|partner|guardian|parent|mother|father|child|dependent|relative|"
-    r"guarantor|co[ -]?(applicant|signer|borrower)|beneficiary|manager|supervisor|caregiver|tutor legal|contacto de emergencia|urgence|conjoint|subscriber|policy ?holder|insured|pharmac|physician|doctor|provider|landlord|reference|previous|prior|former",
+    r"guarantor|co[ -]?(applicant|signer|borrower)|beneficiary|manager|supervisor|caregiver|tutor legal|contacto de emergencia|urgence|conjoint|subscriber|policy ?holder|insured|pharmac|physician|doctor|provider|landlord|\breference|previous|prior|former",
     re.I,
 )
 # The same for the home and identity fields, which an employer, school or vehicle section also asks for.
@@ -169,6 +170,23 @@ AUTOFILL = {
     "country-name": "contact.address.country",
 }
 TRANSLATIONS = {
+    "vorname": "given-name",
+    "nachname": "family-name",
+    "familienname": "family-name",
+    "geburtsdatum": "bday",
+    "telefonnummer": "tel",
+    "e-mail-adresse": "email",
+    "postleitzahl": "postal-code",
+    "stadt": "address-level2",
+    "cognome": "family-name",
+    "data di nascita": "bday",
+    "indirizzo email": "email",
+    "città": "address-level2",
+    "sobrenome": "family-name",
+    "data de nascimento": "bday",
+    "cidade": "address-level2",
+    "telefone": "tel",
+    "correo electrónico de contacto": "email",
     "nombre": "given-name",
     "prénom": "given-name",
     "apellido": "family-name",
@@ -256,7 +274,10 @@ def _path(field: Field) -> str | None:
     if label == "full name" or (label == "name" and SELF.match(field.label)):
         path = "demographics.full_name"
     path = _insurance_path(field, raw, label) or path
-    return _reconcile_hint(tokens, hint, path, label)
+    resolved = _reconcile_hint(tokens, hint, path, label)
+    if field.phone_channel and resolved == "contact.phone":
+        return "contact." + field.phone_channel + "_phone"
+    return resolved
 
 
 def _insurance_path(field: Field, raw: str, label: str) -> str | None:
@@ -294,8 +315,22 @@ def _reconcile_hint(
     return path
 
 
+def identity_source(field: Field) -> str | None:
+    if field.phone_channel:
+        return "contact." + field.phone_channel + "_phone"
+    path = _path(field)
+    if (
+        path
+        and path.startswith(("contact.", "demographics."))
+        and "#" not in path
+        and path != "demographics.full_name"
+    ):
+        return path
+    return None
+
+
 def other_person(field: Field) -> bool:
-    return bool(OTHER.search(field.asked() + " " + field.hint))
+    return field.separate or bool(OTHER.search(field.asked() + " " + field.hint))
 
 
 def _value(record: Any, path: str) -> tuple[str, str] | None:
@@ -375,7 +410,7 @@ def answer_from_record(field: Field, record: Any) -> dict[str, Any] | None:
     """A fill-plan entry, as the model would write it, or None when code should not answer this field."""
     if field.type not in TYPES or field.occupied() or refuse_reason(field.label, field.section):
         return None
-    if field.incomplete_group or (field.component_group and field.edited):
+    if field.separate or field.incomplete_group or (field.component_group and field.edited):
         return None
     contact = contact_answer(field, record)
     if contact:

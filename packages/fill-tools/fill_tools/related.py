@@ -76,16 +76,30 @@ def related_value(part: str, value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def contact_key(key: str, part: str, record: Any) -> str | None:
+    if key == "housing.landlord" and part == "name":
+        alternate = record.by_key.get("housing.current_landlord_name", [])
+        if alternate and record.by_key.get(key):
+            return None
+        if alternate:
+            key = "housing.current_landlord_name"
+    return key
+
+
 def contact_answer(field: Field, record: Any) -> dict[str, Any] | None:
     binding = related_field(field)
     if not binding or field.autocomplete not in {"", "off"}:
         return None
     key, part = binding
-    facts = record.by_key.get(key, [])
+    key = contact_key(key, part, record)
+    facts: list[dict[str, Any]] = record.by_key.get(key, []) if key else []
     if len(facts) != 1 or facts[0].get("status") != "known" or not facts[0].get("id"):
         return None
     fact = facts[0]
-    if key in {"emergency_contact", "housing.landlord"} and fact.get("auto_fill") is not True:
+    if (
+        key in {"emergency_contact", "housing.landlord", "housing.current_landlord_name"}
+        and fact.get("auto_fill") is not True
+    ):
         return None
     value = related_value(part, fact.get("value"))
     allowed = {"text", "textarea", "select", "radio", "combobox", "ariaradio"}

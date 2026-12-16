@@ -34,7 +34,7 @@ A stale revision requires another read and a fresh batch. Existing JSON lists ar
 
 Formmatic can fill home address variants, grouped birth dates and measurements with a matching unit. It leaves partial groups, ambiguous units and conflicting evidence for review. Always check the results against the original record before submitting.
 
-A known emergency contact or landlord goes through review on first use by default. To allow automatic reuse directly from a trusted record, set `"auto_fill": true` **on that specific fact**. This setting applies to `emergency_contact` and `housing.landlord`. For example, the following entry goes in the record's `facts` array.
+A known emergency contact or landlord goes through review on first use by default. To allow automatic reuse directly from a trusted record, set `"auto_fill": true` **on that specific fact**. This setting applies to `emergency_contact`, `housing.landlord` and `housing.current_landlord_name`. For example, the following entry goes in the record's `facts` array.
 
 ```json
 {"id":"P0042","fact_key":"emergency_contact","status":"known","auto_fill":true,"value":{"name":"Taylor Ray","phone":"555-0104"}}
@@ -83,6 +83,22 @@ formmatic fill --compact
 
 Use the upload ID returned by the latest read of the current tab. A replaced control needs a fresh ID. This command accepts a regular PDF, PNG or JPEG up to 10 MiB, checks the file header and the site's accepted types, and refuses to replace an existing file. It verifies the name, type and content digest twice after selection. This verifies the browser's attachment only. If the page removes it, check the website before retrying. Handle hidden upload widgets and embedded uploads directly on the page. File paths are accepted only by the explicit CLI command.
 
+### Match fields with an installed local model
+
+With Ollama running on this computer and a local chat model already installed, try the following command on a form you trust.
+
+```sh
+formmatic fill --local-model gemma4:e4b
+```
+
+The command first uses the record and memory. For unresolved questions it offers the model a short list of label and fact-key pairs. The only permitted response is one yes or no per pair. Formmatic looks up each accepted value locally, checks the citation again against the latest record and page revision, then reads the field back. A local decision does not create a reusable memory entry. This mode omits the record and completed values from the response. Unresolved questions still require review.
+
+For MCP set `FORMMATIC_LOCAL_MODEL` in the server environment and restart the host. Leave it unset for the normal agent workflow. The local matcher connects only to Ollama on 127.0.0.1 port 11434. It rejects cloud tags and remote model metadata. Use a trusted local installation. Form labels and fact keys can themselves contain personal details. The host still sees questions and status, and page scripts can observe typed values. Never use this for passwords, signatures or payment details.
+
+The local matcher considers current, unambiguous scalar facts in supported categories such as travel, housing, employment, education and preferences. It skips configured labels, conflicting facts, unsupported controls and facts with `auto_fill` set to false. It makes no cloud fallback when inference fails. Check `local.error` and the remaining questions. Inspect `local.calls`, `local.input` and `local.output` for model usage.
+
+A repeated set of identity fields under a separate heading is a reason to pause. The browser also distinguishes home and mobile phone fields shown together. Use `contact.home_phone` and `contact.mobile_phone` when those numbers are known. People without distinct labels or sections may still be ambiguous. Check who each answer describes before submission.
+
 ### Reproduce the local model comparison
 
 Start Ollama with the models already installed. From this checkout, run the following command with the tags available locally.
@@ -91,9 +107,21 @@ Start Ollama with the models already installed. From this checkout, run the foll
 uv run --frozen python bench/local_pairs.py --repeats 2 qwen3.5:4B gemma4:e4b qwen3.6:35b-a3b
 ```
 
-The benchmark uses 11 short synthetic forms, a fictional profile and a fresh browser document per run. It alternates the order within each pair. The plain arm reads labels and types with Playwright, asks the model for answers from the full record, then applies its values. The Formmatic arm calls the production compact session and asks the same model about remaining questions using scoped evidence. Both use the same instructions and at most one model call per form, with thinking disabled and temperature zero. Neither arm uses remembered answers. The scorer compares final browser values including fields expected to stay blank.
+To measure the label-only mode on the same cases, add `--local` and use five repetitions. Run the separate person checks with the second command.
+
+```sh
+uv run --frozen python bench/local_pairs.py --local --repeats 5 gemma4:e4b qwen3.5:0.8b
+uv run --frozen python bench/people.py
+uv run --frozen python bench/contrast_cases.py gemma4:e4b qwen3.5:0.8b
+```
+
+The contrast cases pair a requested value with a similar field that should remain blank. Some source keys are ambiguous, so a conservative hold can count against completion. The person checks vary ten roles, five layouts, five languages, two label styles and both orders. These produce 1,000 generated cases. The same synthetic record is used throughout.
+
+The benchmark uses 11 short synthetic forms, a fictional profile and a fresh browser document per run. It alternates the order within each pair. The plain arm reads labels and types with Playwright, asks the model for answers from the full record, then applies its values. The Formmatic arm calls the production compact session and asks the same model about remaining questions using scoped evidence. The original two arms use the same instructions and at most one model call per form, with thinking disabled and temperature zero. Neither arm uses remembered answers. The scorer compares final browser values including fields expected to stay blank.
 
 Each JSON line gives elapsed seconds from inspection through writing, prompt and generation counts reported by Ollama, correct and wrong writes, and whether all fields matched. Model loading, page creation, scoring, retries and human review are outside the timed interval. A zero-token result means no inference was needed. These deliberately short forms exercise a different workload from the 520-case coverage corpus and full interactive agents.
+
+The optional [external field probes](bench/field_probes.py) read a local directory. Place [Mozilla autofill](https://huggingface.co/datasets/Mozilla/autofill-dataset) rows exported from Parquet as JSON lines in `moz.jsonl`, [FormGym](https://github.com/mtoles/FormGym) Auto Loans annotation and target JSONs together in `gym/`, and offline [WebBench](https://huggingface.co/datasets/Halluminate/WebBench) newsletter page snapshots named by task ID in `web/`. Run `uv run --frozen python bench/field_probes.py DIRECTORY`. The probes rebuild isolated controls using a limited set of attributes, never execute external markup, and compare browser values with synthetic expectations. They measure field recognition only. FormGym provides the field names here. Neither document localization nor live WebBench task completion is scored.
 
 ## What is in this repository
 

@@ -13,11 +13,11 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
 
-from .direct import SEX, STATES, other_person
+from .direct import SEX, STATES, identity_source, other_person
 from .inspect_form import Field
 from .mappings import option_for
 from .projections import birth_part, measurement, projection, smoking_field
-from .related import related_field, related_value
+from .related import contact_key, related_field, related_value
 
 DATE_INPUTS = ("%Y-%m-%d", "%m/%d/%Y", "%m-%d-%Y", "%B %d, %Y", "%b %d, %Y")
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
@@ -96,7 +96,7 @@ def _supported(field: Field, value: Any, cited: dict[str, str], record: Any) -> 
         original = json.loads(raw) if ref in record.facts else raw
         if contact:
             role, part = contact
-            if key == role and (item := related_value(part, original)):
+            if key == contact_key(role, part, record) and (item := related_value(part, original)):
                 sources.append(item)
             continue
         if birth_part(field) or measurement(field) or smoking_field(field):
@@ -192,10 +192,26 @@ def validate(field: Field, answer: dict[str, Any] | None, record: Any) -> dict[s
 def validate_external(field: Field, answer: dict[str, Any] | None, record: Any) -> dict[str, Any]:
     """Keep personal citations out of answers for a different subject."""
     checked = validate(field, answer, record)
+    expected = identity_source(field)
+    if checked["decision"] == "fill" and expected and not related_field(field):
+        paths = {record.facts.get(ref, {}).get("fact_key", ref) for ref in checked["evidence"]}
+        if paths != {expected}:
+            return validate(
+                field,
+                {"decision": "needs_review", "reason": "Citation is for a different field"},
+                record,
+            )
     if checked["decision"] == "fill" and other_person(field):
         for ref in checked["evidence"]:
             path = record.facts.get(ref, {}).get("fact_key", ref)
-            if path.split(".")[0] in {"demographics", "contact", "social"}:
+            if field.separate or path.split(".")[0] in {
+                "demographics",
+                "contact",
+                "social",
+                "work",
+                "education",
+                "vitals",
+            }:
                 return validate(
                     field,
                     {

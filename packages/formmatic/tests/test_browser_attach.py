@@ -1124,3 +1124,262 @@ def test_attach_cli(tmp_path: Path) -> None:
         assert reply["status"] == "attached" and not page.evaluate("window.sent")
         assert page.locator("input").evaluate("e=>e.files[0].name") == "cover.pdf"
         ctx.close()
+
+
+def test_distinct_people(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    record.write_text(
+        json.dumps(
+            {
+                "demographics": {"given_name": "Robin", "family_name": "Lane"},
+                "contact": {"email": "robin@example.test"},
+                "facts": [
+                    {"id": "W", "fact_key": "work.title", "value": "Analyst", "status": "known"}
+                ],
+            }
+        )
+    )
+    config = Config(record=str(record))
+    with (
+        mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}),
+        sync_playwright() as pw,
+        pw.chromium.launch() as browser,
+    ):
+        page = browser.new_page()
+        controls = (
+            "<label>First name<input></label><label>Last name<input></label>"
+            "<label>Email<input type=email></label>"
+        )
+        for role in (
+            "Second driver",
+            "Additional traveler",
+            "Gift recipient",
+            "Roommate",
+            "Witness",
+            "Referee",
+            "Attendee B",
+            "Unfamiliar role",
+            "Guardian",
+            "Other person",
+        ):
+            page.goto("about:blank")
+            page.set_content(
+                f"<form><fieldset><legend>Applicant</legend>{controls}</fieldset>"
+                f"<fieldset><legend>{role}</legend>{controls}</fieldset></form>"
+            )
+            flow = session.Session(config, page, compact=True)
+            reply = flow.read()
+            assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+                "Robin",
+                "Lane",
+                "robin@example.test",
+                "",
+                "",
+                "",
+            ], "a separate person's fields must stay blank"
+            assert reply["status"] == "needs_answers"
+            assert "robin@example.test" not in reply["record"]
+            result = flow.answer(
+                [
+                    {"id": q["id"], "value": "Robin", "evidence": ["demographics.given_name"]}
+                    for q in reply["questions"]
+                ],
+                revision=reply["revision"],
+            )
+            assert len(result["needs_review"]) == 3
+            assert (
+                page.locator("fieldset")
+                .last.locator("input")
+                .evaluate_all("xs=>xs.every(x=>!x.value)")
+            )
+        page.goto("about:blank")
+        page.set_content(
+            "<section><h2>Witness</h2><label>Current position<input></label></section>"
+        )
+        flow = session.Session(config, page)
+        reply = flow.read()
+        assert reply["status"] == "needs_answers"
+        flow.answer([{"id": "q1", "value": "Analyst", "evidence": ["W"]}])
+        assert not page.locator("input").input_value()
+
+
+def test_phone_channels_and_wrong_citation(tmp_path: Path) -> None:
+    session = import_module("formmatic.session")
+    record = tmp_path / "r.json"
+    config = Config(record=str(record))
+    data = {"contact": {"phone": "5550102"}, "demographics": {"family_name": "Lane"}}
+    record.write_text(json.dumps(data))
+    with (
+        mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}),
+        sync_playwright() as pw,
+        pw.chromium.launch() as browser,
+    ):
+        page = browser.new_page()
+        controls = '<input aria-label="Home phone number"><input aria-label="Cell phone number">'
+        page.set_content(controls + '<input aria-label="First name">')
+        flow = session.Session(config, page)
+        reply = flow.read()
+        assert not any(page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)")), (
+            "phone types must stay separate"
+        )
+        flow.answer(
+            [
+                {"id": "q1", "value": "5550102", "evidence": ["contact.phone"]},
+                {"id": "q3", "value": "Lane", "evidence": ["demographics.family_name"]},
+            ],
+            revision=reply["revision"],
+        )
+        assert not any(page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)"))
+        page.goto("about:blank")
+        data["contact"].update(home_phone="5550111", mobile_phone="5550122")
+        record.write_text(json.dumps(data))
+        page.set_content(controls)
+        session.Session(config, page).read()
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            "5550111",
+            "5550122",
+        ]
+
+
+def test_local_matching(tmp_path: Path) -> None:
+    local = import_module("formmatic.local")
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    config = Config(record=str(record))
+    record.write_text(
+        json.dumps(
+            {
+                "facts": [
+                    {
+                        "id": "A1",
+                        "fact_key": "travel.destination",
+                        "value": "Glasgow",
+                        "status": "known",
+                    },
+                    {
+                        "id": "A2",
+                        "fact_key": "gym.activity",
+                        "value": "Volleyball",
+                        "status": "expired",
+                    },
+                    {
+                        "id": "A3",
+                        "fact_key": "travel.meal",
+                        "value": "Vegetarian",
+                        "auto_fill": False,
+                    },
+                    {"id": "A4", "fact_key": "event.activity", "value": "Jazz", "status": "known"},
+                    {"id": "A5", "fact_key": "library.branch", "value": "East", "status": "known"},
+                    {
+                        "id": "A6",
+                        "fact_key": "housing.current_landlord_name",
+                        "value": "Landlord Ltd",
+                        "status": "known",
+                    },
+                ]
+            }
+        )
+    )
+    with (
+        mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}),
+        sync_playwright() as pw,
+        pw.chromium.launch() as browser,
+    ):
+        page = browser.new_page()
+
+        def read():
+            page.goto("about:blank")
+            page.set_content("""<form><input aria-label="Destination">
+            <input aria-label="Activity"><input aria-label="Meal">
+            <input aria-label="Current landlord name">
+            <section role=group aria-label="Witness"><input aria-label="Branch"></section>
+            <button type=submit onclick="window.sent=true">Submit</button></form>""")
+            return local.local_fill(session.Session(config, page), "demo:1b")
+
+        with mock.patch.object(local, "_request") as request:
+            ok = {"model_info": {"test": True}}
+            yes = {
+                "done": True,
+                "message": {"content": "[true]"},
+                "prompt_eval_count": 30,
+                "eval_count": 2,
+            }
+            request.side_effect = [ok, yes]
+            reply = read()
+            assert request.call_count == 2
+            assert "record" not in reply and "Glasgow" not in json.dumps(reply)
+            assert json.loads(request.call_args.args[1]["messages"][1]["content"]) == [
+                ["Destination", "travel.destination"]
+            ]
+            assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+                "Glasgow",
+                "",
+                "",
+                "",
+                "",
+            ]
+            assert not page.evaluate("window.sent")
+            for answers in [
+                [{**ok, "remote_host": "example.test"}],
+                [ok, {**yes, "message": {"content": "[1]"}}],
+                [OSError("offline")],
+            ]:
+                request.side_effect = answers
+                result = read()
+                assert "error" in result["local"] and "record" not in result
+                assert not any(page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)"))
+            request.side_effect = [ok, {**yes, "message": {"content": "[false]"}}]
+            assert read()["status"] == "needs_answers"
+            assert not any(page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)"))
+
+
+def test_local_qualifiers(tmp_path: Path) -> None:
+    local = import_module("formmatic.local")
+    session = import_module("formmatic.session")
+    record = tmp_path / "record.json"
+    config = Config(record=str(record))
+    keys = [
+        "travel.airport",
+        "event.food",
+        "event.track",
+        "profile.instrument",
+        "work.subject",
+        "preferences.language",
+    ]
+    record.write_text(
+        json.dumps(
+            {
+                "facts": [
+                    {"id": str(i), "fact_key": key, "value": "Example", "status": "known"}
+                    for i, key in enumerate(keys)
+                ]
+            }
+        )
+    )
+    with (
+        mock.patch.dict(os.environ, {"FORMMATIC_HOME": str(tmp_path)}),
+        sync_playwright() as pw,
+        pw.chromium.launch() as browser,
+    ):
+        page = browser.new_page()
+        labels = [
+            "Departure airport",
+            "Arrival airport",
+            "Food allergies",
+            "Track record",
+            "Second instrument",
+            "Subject of study",
+            "Language of book",
+        ]
+        page.set_content("".join(f'<input aria-label="{label}">' for label in labels))
+        with (
+            mock.patch.object(
+                local, "_classify", side_effect=AssertionError("Rejected labels reached the model")
+            ),
+            mock.patch.object(local, "_check"),
+        ):
+            local.local_fill(session.Session(config, page), "test")
+        assert not any(page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)")), (
+            "unsupported qualifiers must stay empty"
+        )

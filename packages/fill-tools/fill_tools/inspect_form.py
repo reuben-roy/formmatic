@@ -8,6 +8,7 @@ from typing import Any
 from playwright.sync_api import Error, Page
 
 from .projections import mark_components
+from .subjects import mark_subjects
 
 EXTRACT = r"""() => {
   const deep = (root, out = []) => { root.querySelectorAll('*').forEach((el) => { out.push(el); if (el.shadowRoot) deep(el.shadowRoot, out); }); return out; };
@@ -57,6 +58,10 @@ EXTRACT = r"""() => {
       const list = headings.get(up(n));
       const title = list?.findLast(h => h.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
       if (n.tagName === 'FORM' && title?.tagName === 'H1') break;
+      if (n.matches('[role=group],[role=region],section,fieldset')) {
+        const group = n.hasAttribute('aria-labelledby') || n.hasAttribute('aria-label');
+        if (group && named(n)) parts.unshift(named(n));
+      }
       if (n.tagName === 'FIELDSET') {
         const subject = n.querySelector(':scope > legend');
         if (subject) parts.unshift(squash(subject.textContent));
@@ -271,6 +276,8 @@ class Field:
     rows: int = 0
     value: Any = ""
     autocomplete: str = ""
+    separate: bool = False
+    phone_channel: str = ""
     edited: bool = False
     plain: bool = False
     owner: str = ""
@@ -361,4 +368,5 @@ def inspect_form(page: Page) -> FormSchema:
                 key.append(row["owner"])
             fields.append(Field(key=repr(key), frame=index, **row))
         mark_components(fields[start:])
+    mark_subjects(fields)
     return FormSchema(fields, has_next, alert, frames, dormant, uploads, blockers, reactive)

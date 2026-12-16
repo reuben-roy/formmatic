@@ -24,6 +24,7 @@ from typing import Any, cast
 from . import __version__, record
 from .config import load
 from .documents import attach
+from .local import read_form
 
 
 def _print(data) -> None:
@@ -135,6 +136,7 @@ def main(argv: list[str] | None = None) -> None:
     f = sub.add_parser("fill")
     f.add_argument("url", nargs="?")
     f.add_argument("--restart", action="store_true")
+    f.add_argument("--local-model", help="Resolve label matches with an installed Ollama model")
     a = sub.add_parser("answer")
     for command in (a, f):
         command.add_argument(
@@ -183,7 +185,7 @@ def main(argv: list[str] | None = None) -> None:
             stack, session = _session(args.url, args.restart)
             with stack:
                 session.compact = args.compact
-                _print(session.read())
+                _print(read_form(session, args.local_model))
         elif args.command == "answer":
             envelope = _answer_batch(args.file)
             stack, session = _session(args.url)

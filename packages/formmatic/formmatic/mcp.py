@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sys
 from typing import Any
 
 from . import __version__, record
 from .browser import BrowserPool
 from .config import load
+from .local import read_form
 from .session import ANSWER_SHAPE, Session, open_memory
 
 _pool = BrowserPool()
@@ -124,8 +126,13 @@ def call(name: str, args: dict[str, Any], pool: BrowserPool | None = None) -> di
         if name == "fill_form":
             if args.get("restart"):
                 session.reset()
-            return session.read()
-        return session.answer(args["answers"], revision=args.get("revision"))
+            return read_form(session, os.environ.get("FORMMATIC_LOCAL_MODEL"))
+        if os.environ.get("FORMMATIC_LOCAL_MODEL"):
+            session.compact = True
+        result = session.answer(args["answers"], revision=args.get("revision"))
+        if os.environ.get("FORMMATIC_LOCAL_MODEL"):
+            result.pop("record", None)
+        return result
 
 
 def handle(message: dict[str, Any]) -> dict | None:

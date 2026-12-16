@@ -19,6 +19,8 @@ formmatic fill "https://example.com/apply"
 
 formmatic attaches to the browser your agent is already using (or your everyday Chromium browser) when remote debugging is enabled (`chrome://inspect/#remote-debugging`), reusing any tab already showing the form. It does not start a separate browser by default; a managed browser is used only when one is explicitly configured. Leave the URL out to keep working on the form already open. Add `--restart` to start the form again. Chrome on macOS is the best-supported browser.
 
+When a response includes `local`, the owner has enabled local label matching. The record is withheld from this response. Keep that choice in effect. Show remaining questions and any local error to the user. Never fetch the full record to work around the omission.
+
 ## 2. Answer what is left
 
 When the result says `"status": "needs_answers"`, it holds `questions` and the `record` lines they need. Answer every question from those lines only:

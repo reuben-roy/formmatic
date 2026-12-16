@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 from formmatic.config import Config
+from formmatic.local import local_fill
 from formmatic.session import Session
 from playwright.sync_api import Error, Page, sync_playwright
 
@@ -201,8 +202,13 @@ def pair(page: Page, client: httpx.Client, config: Config, run: Data) -> Data:
         + '<button type="submit">Submit</button></form>'
     )
     started = time.perf_counter()
+    usage: Data = {}
     if run["arm"] == "plain":
         inputs, outputs = plain(page, client, run["model"])
+    elif run["arm"] == "local":
+        report = local_fill(Session(config, page), run["model"])
+        usage = report["local"]
+        inputs, outputs = usage["input"], usage["output"]
     else:
         inputs, outputs = assisted(page, client, run["model"], config)
     seconds = time.perf_counter() - started
@@ -212,6 +218,7 @@ def pair(page: Page, client: httpx.Client, config: Config, run: Data) -> Data:
     matched = list(zip(expected, actual, strict=True))
     return {
         **run,
+        **({"local": usage} if usage else {}),
         "seconds": round(seconds, 4),
         "input": inputs,
         "output": outputs,
@@ -227,7 +234,14 @@ def main() -> None:
     parser.add_argument("models", nargs="+")
     parser.add_argument("--port", type=int, default=11434)
     parser.add_argument("--repeats", type=int, default=2)
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Compare Ollama label matching to the full-record model",
+    )
     args = parser.parse_args()
+    if args.local and args.port != 11434:
+        parser.error("Local mode requires port 11434")
     with (
         tempfile.TemporaryDirectory() as tmp,
         sync_playwright() as pw,
@@ -246,7 +260,7 @@ def main() -> None:
             ask(client, model, {"questions": [], "record": {}})
             for repeat in range(args.repeats):
                 for index, case in enumerate(CASES):
-                    arms = ["plain", "formmatic"]
+                    arms = ["plain", "local" if args.local else "formmatic"]
                     if (repeat + index) % 2:
                         arms.reverse()
                     for arm in arms:
