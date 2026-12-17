@@ -36,9 +36,9 @@
         "--collect-only",
         "--verbosity=-1",
         "--color=no",
-        "tests/test_limits.py",
-        "tests/test_scenarios.py",
-        "tests/test_coverage.py"
+        "tests",
+        "-k",
+        "test_limits or test_scenarios or test_coverage"
       ],
       "pattern": "^(.+::.+)$"
     },
@@ -54,7 +54,9 @@
         "--collect-only",
         "--verbosity=-1",
         "--color=no",
-        "tests/test_performance.py"
+        "tests",
+        "-k",
+        "test_scripting or test_performance"
       ],
       "pattern": "^(.+::.+)$"
     }

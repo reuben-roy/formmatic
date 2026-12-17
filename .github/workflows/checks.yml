@@ -29,6 +29,14 @@ jobs:
       - run: uv lock --check
       - run: uv sync --frozen
       - run: uv run --frozen playwright install --with-deps chromium
+      - name: Provide the older Linux browser path for replaying main's tests
+        run: |
+          chrome=$(uv run --frozen python -c 'from playwright.sync_api import sync_playwright
+          with sync_playwright() as pw: print(pw.chromium.executable_path)')
+          test -x "$chrome"
+          legacy="$(dirname "$(dirname "$chrome")")/chrome-linux"
+          if [ ! -e "$legacy" ]; then ln -s "$(dirname "$chrome")" "$legacy"; fi
+          test -x "$legacy/chrome"
       - run: sudo apt-get update && sudo apt-get install -y zsh
       - name: Install gitleaks
         env:
