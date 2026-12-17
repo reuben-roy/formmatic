@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-MINIMUM = 40
+FLOOR = Path(__file__).with_name("coverage_floor.json")
 PAIRS = 520
 ANSWERABLE = 7892
 TEMPLATES = 20
@@ -35,14 +35,22 @@ def verify(path: Path) -> Scores:
     for metric in METRICS:
         if sum(f[metric] for f in forms.values()) != total.get(metric, 0):
             raise ValueError(f"Inconsistent total for {metric}")
+    limits: dict[str, dict[str, int]] = json.loads(FLOOR.read_text())
+    if forms.keys() != limits.keys():
+        raise ValueError("Expected the original twenty form families")
     for name, scores in forms.items():
+        floor = limits[name]
+        for key in ("calls", "answerable"):
+            if scores[key] != floor[key]:
+                raise ValueError(f"Changed {key} sample size for {name}")
+        for key in ("answerable_correct", "full_form"):
+            if scores[key] < floor[key]:
+                raise ValueError(f"Regression on {name} {key}: {scores[key]} < {floor[key]}")
         if any(scores[k] != 0 for k in ("wrong", "unsafe", "fabricated")):
             raise ValueError(f"Rejected incorrect or unsupported writes on {name}")
         if not 0 <= scores["answerable_correct"] <= scores["answerable"]:
             raise ValueError(f"Invalid correct count on {name}")
     correct = total["answerable_correct"]
-    if correct * 100 < ANSWERABLE * MINIMUM:
-        raise ValueError(f"{correct}/{ANSWERABLE} is below the {MINIMUM}% target")
     print(
         f"{path.name}  {correct}/{ANSWERABLE} ({correct / ANSWERABLE:.2%})  "
         f"{total['tokens']:,} tokens"

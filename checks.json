@@ -197,6 +197,17 @@
       ]
     },
     {
+      "id": "performance",
+      "tier": "push",
+      "run": "uv run --frozen python -m pytest -q -s tests/test_performance.py",
+      "rules": [
+        {
+          "layer": "verify",
+          "rule": "Complete 55 short forms with zero model calls within 5.5 seconds of fill time. Keep every form median within 180 ms and write static contact fields in one batch."
+        }
+      ]
+    },
+    {
       "id": "wheel",
       "tier": "ci",
       "run": "uv build --wheel --out-dir .checks/wheels",
@@ -210,10 +221,10 @@
     {
       "id": "scenarios",
       "tier": "ci",
-      "run": "uv run --frozen pytest -q -s tests/test_limits.py tests/test_scenarios.py",
+      "run": "uv run --frozen python -m pytest -q -s tests/test_limits.py tests/test_scenarios.py tests/test_coverage.py",
       "rules": [
         {
-          "rule": "Reject missing evidence, preserve the submit boundary and measure known gaps and prototype coverage against a fixed baseline.",
+          "rule": "Require 744 correct fields, zero wrong-person writes and zero known gaps. Guard response size and check per-form coverage when the private fixtures are installed.",
           "layer": "verify"
         }
       ]

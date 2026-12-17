@@ -3,7 +3,8 @@
     {
       "path": "tests/known-risks.json",
       "name": "Open browser and evidence gaps",
-      "initial_sha256": "f4cb9b2cb17b6ee3339d886f3e26a279eef1b93817d0d3fb25d5ce19efe7a092"
+      "initial_sha256": "f4cb9b2cb17b6ee3339d886f3e26a279eef1b93817d0d3fb25d5ce19efe7a092",
+      "max": 0
     }
   ]
 }
