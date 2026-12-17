@@ -2,7 +2,7 @@
 
 Faster, safer form filling for AI agents, and a benchmark that measures it.
 
-Most of the cost of agent form filling is the model rediscovering the page and re-answering questions it has seen before. formmatic moves that work into code and memory, so any harness and any model can use it, then measures the gain as a same-model ablation.
+Formmatic works alongside your agent’s browser tools. It fills fields from your local record and verified past answers, then asks the model about unresolved questions. On 18 synthetic forms, **local Qwen 4 with Formmatic matched GPT-6.3 Astra alone at 18/18 in 45.78 seconds versus 98.34 seconds**. [See the benchmark and its limits](#browser-benchmark).
 
 ## Use it with your agent
 
@@ -19,6 +19,50 @@ The agent installs the `formmatic` command, connects its MCP server and skill to
 formmatic works inside the browser your agent is already using — any Chromium browser over CDP, with Chrome on macOS best supported and tested. Automatic discovery scans the standard Chrome profile locations; if your agent launched its browser with a custom profile, point formmatic at that browser's CDP endpoint explicitly (see INSTALL.md). It does not start a separate browser by default. Its value is speed: answers already in your record, and answers remembered from earlier forms, are filled by code, so the model only handles what is new.
 
 Your record and remembered answers stay in one local folder (SQLite plus a JSON file, readable only by you). No account, no server, no extra API key: the agent you already use does the thinking.
+
+## Browser benchmark
+
+On December 16, 2026, we ran **144 Chromium trials**. Four models each attempted the same 18 forms once with standard browser tools and once with Formmatic added. The forms included rental applications, employment history, guardian details, Spanish-language fields and document requests. A pass required every expected value to match, including fields that should stay blank.
+
+**Read each pair from standard tools → with Formmatic.** Times and output tokens include all 18 attempts, even failures.
+
+| Model | Forms passed | Total seconds | Output tokens | Output change |
+|---|---:|---:|---:|---:|
+| GPT-6 Luna | 14 → 17 | 74.48 → 66.39 | 897 → 459 | −48.8% |
+| DeepSeek V4.1 Flash | 16 → 17 | 80.68 → 96.83 | 2,734 → 3,735 | +36.6% |
+| Qwen 4 35B A3B | 17 → 18 | 53.01 → 45.78 | 1,646 → 1,085 | −34.1% |
+| GPT-6.3 Astra | 18 → 18 | 98.34 → 83.90 | 922 → 320 | −65.3% |
+
+[![Forms passed with and without Formmatic](docs/benchmark-accuracy.png)](docs/benchmark-accuracy.png) | [![Elapsed time across 18 forms](docs/benchmark-time.png)](docs/benchmark-time.png)
+:---:|:---:
+[![Output tokens by model](docs/benchmark-output.png)](docs/benchmark-output.png) | [![Input tokens by model](docs/benchmark-input.png)](docs/benchmark-input.png)
+
+Formmatic filled **91 of 102 answerable fields** before Qwen reviewed the page. Adding it to Qwen cut elapsed time by 13.6%. Astra kept its perfect score while generating 65.3% fewer output tokens. DeepSeek passed one more form but took 20% longer and generated 36.6% more output tokens. Input counts changed by less than 4% for every model because both runs still supplied the full record.
+
+<details>
+<summary>How we timed and scored the runs</summary>
+
+Both runs used the same Playwright driver, synthetic profile and single batch of model decisions. We alternated run order by form. Timing started on the open page before any autofill and ended after the last browser action. Incorrect entries, protected edits, driver errors, submissions and runs lasting 120 seconds or more failed. No forms were submitted.
+
+The Qwen and Astra comparison used low reasoning. Local Qwen was already loaded, while hosted runs included CLI startup and network latency. The 53.5% time difference compares complete setups. One attempt per condition cannot establish typical latency or autonomous navigation performance. Clients count caching and reasoning differently, so compare tokens within each model. Output reductions alone do not measure billing savings.
+
+</details>
+
+### How does it compare with other autofill tools?
+
+We ran five synthetic forms twice each with each setup. The 56 answerable fields included an applicant and an emergency contact. An unknown referral code had to stay blank.
+
+| Setup | Exact forms / 10 | Correct fields / 56 | Wrong-person entries | Median time |
+|---|---:|---:|---:|---:|
+| Chrome Autofill | 2 | 36 | 0 | 0.362 s |
+| FilloAI 2.1.0 automatic | 8 | 52 | 4 | 0.895 s |
+| Formmatic automatic | 4 | 46 | 0 | 0.372 s |
+| FilloAI automatic + AI | 6 | 52 | 4 | 0.981 s |
+| Formmatic + local model | 6 | 52 | 0 | 0.479 s |
+
+**Both AI-assisted setups got 52/56 right.** FilloAI entered the applicant’s name and phone for the emergency contact on both runs. Formmatic left the applicant’s phone and a custom state picker blank on both runs. FilloAI handled that picker and completed the most forms in automatic mode. Chrome’s exact score rises to 4/10 if “CA” counts as “California”.
+
+## Using Formmatic
 
 ### Scripting a step
 
@@ -113,6 +157,12 @@ For MCP set `FORMMATIC_LOCAL_MODEL` in the server environment and restart the ho
 The local matcher considers current, unambiguous scalar facts in supported categories such as travel, housing, employment, education and preferences. It skips configured labels, conflicting facts, unsupported controls and facts with `auto_fill` set to false. It makes no cloud fallback when inference fails. Check `local.error` and the remaining questions. Inspect `local.calls`, `local.input` and `local.output` for model usage.
 
 A repeated set of identity fields under a separate heading is a reason to pause. The browser also distinguishes home and mobile phone fields shown together. Use `contact.home_phone` and `contact.mobile_phone` when those numbers are known. People without distinct labels or sections may still be ambiguous. Check who each answer describes before submission.
+
+### Local model results
+
+On 11 short synthetic forms repeated five times, Gemma 4 E4B with label-only matching passed **55/55 trials**, up from 35/55 with full-record prompting. Wrong entries fell from 20 to zero. Combined input and output fell from 46,190 to 2,105 tokens (**95.4% fewer**).
+
+On the separate 18-form browser set above, warm Gemma in label-only mode passed **16/18 in 5.31 seconds** using eight model calls and 36 output tokens. It missed the airline and preferred library branch. This mode skips the full-record review used in the four-model comparison.
 
 ### Reproduce the local model comparison
 
