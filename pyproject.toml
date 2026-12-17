@@ -68,9 +68,9 @@ addopts = ["-q"]
 [dependency-groups]
 dev = [
     "basedpyright==1.40.2",
-    "httpx==0.28.1",
-    "playwright==1.60.0",
-    "psycopg[binary]==3.3.6",
+    "httpx==0.29.0",
+    "playwright==1.66.0",
+    "psycopg[binary]==3.3.10",
     "pytest==9.2.0",
     "python-dotenv==1.2.4",
     "ruff==0.17.7",
