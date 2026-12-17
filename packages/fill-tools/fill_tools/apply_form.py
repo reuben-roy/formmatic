@@ -15,24 +15,27 @@ WRITE_TEXT = r"""plan => {
   const changed = new MutationObserver(() => {});
   changed.observe(document, {subtree:true, childList:true, attributes:true, characterData:true});
   const written = [];
+  const matches = (el, text, kind) => el.isConnected && el.type === kind &&
+    (kind === 'tel' ? /\d/.test(text) && text.replace(/\D/g, '') === el.value.replace(/\D/g, '')
+                    : el.value === text);
   try {
     for (const [selector, text, kind] of plan) {
       const el = document.querySelector(selector);
-      if (!el || !['text','email','url'].includes(kind) || el.type !== kind ||
-          el.value || el.matches(':disabled,[readonly]') ||
+      if (!el || !['text','email','url','tel','number'].includes(kind) || el.type !== kind ||
+          el.value || el.matches(':disabled,[readonly],[aria-disabled=true],[aria-readonly=true]') ||
           !el.getClientRects().length || getComputedStyle(el).visibility !== 'visible' ||
           el.closest('[hidden],[aria-hidden=true]')) break;
       setter.call(el, text);
       el.dispatchEvent(new InputEvent('input', {
         bubbles:true, composed:true, data:text, inputType:'insertText'
       }));
-      if (el.isConnected && el.value === text)
+      if (matches(el, text, kind))
         el.dispatchEvent(new Event('change', {bubbles:true}));
-      written.push([el, text]);
+      written.push([el, text, kind]);
       if (changed.takeRecords().length || !el.isConnected ||
           el.value !== text || !el.validity.valid) break;
     }
-    return written.map(([el, text]) => el.isConnected && el.value === text && el.validity.valid);
+    return written.map(([el, text, kind]) => matches(el, text, kind) && el.validity.valid);
   } finally {
     changed.disconnect();
   }
@@ -56,7 +59,9 @@ def needs_observation(page: Page, schema: FormSchema) -> bool:
         return True
     if schema.has_next:
         return False
-    if schema.dormant or page.evaluate("!!document.scripts.length"):
+    if schema.dormant or page.evaluate("""() => Array.from(document.scripts).some(
+        s => s.src || !['application/json','application/ld+json'].includes(s.type.toLowerCase())
+    )"""):
         return True
     try:
         connection = page.context.new_cdp_session(page)

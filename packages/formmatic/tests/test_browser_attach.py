@@ -1431,3 +1431,296 @@ def test_local_typed_date(tmp_path: Path) -> None:
             "",
             "",
         ], "a typed date needs a matching value"
+
+
+def test_cited_job_fields_in_one_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    facts = [
+        ("work.company", "Example Labs"),
+        ("work.years_experience", "7"),
+        ("social.website", "https://artist.example.test"),
+    ]
+    record.write_text(
+        json.dumps(
+            {
+                "contact": {"phone": "4155550108"},
+                "facts": [
+                    {"id": f"F{i}", "fact_key": k, "value": v} for i, (k, v) in enumerate(facts)
+                ],
+            }
+        )
+    )
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        page.set_content("""
+        <input type=tel aria-label="Phone">
+        <input aria-label="Current company" autocomplete=organization>
+        <input type=number aria-label="Years of experience">
+        <input type=url aria-label="Personal website">
+        <input aria-label="Referral code">
+        <input aria-label="Years of experience in accounting">
+        <fieldset><legend>Guardian</legend><input aria-label="Current company"></fieldset>
+        """)
+        with mock.patch.object(session, "apply_batch", wraps=session.apply_batch) as batch:
+            flow = session.Session(Config(record=str(record)), page)
+            reply = flow.read()
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            "4155550108",
+            "Example Labs",
+            "7",
+            "https://artist.example.test",
+            "",
+            "",
+            "",
+        ]
+        assert len(reply["questions"]) == 3
+        assert [a["evidence_fact_ids"] for a in flow.state["answers"]] == [
+            ["contact.phone"],
+            ["F0"],
+            ["F1"],
+            ["F2"],
+        ]
+        assert batch.call_count == 1 and len(batch.call_args.args[1]) == 4
+
+
+def test_heading_starts_next_subject(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    record.write_text(
+        json.dumps(
+            {
+                "contact": {"phone": "4155550108"},
+                "facts": [
+                    {
+                        "id": "E",
+                        "fact_key": "emergency_contact",
+                        "status": "known",
+                        "auto_fill": True,
+                        "value": {"phone": "5105550166"},
+                    }
+                ],
+            }
+        )
+    )
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        page.set_content("""
+        <label>Phone<input type=tel autocomplete=tel></label>
+        <h2>Emergency contact</h2><label>Phone<input type=tel></label>
+        <div role=heading>Guardian</div><label>Phone<input type=tel></label>
+        """)
+        session.Session(Config(record=str(record)), page).read()
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            "4155550108",
+            "5105550166",
+            "",
+        ]
+
+
+def test_select_only_combobox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    record.write_text(json.dumps({"contact": {"address": {"state": "Oregon"}}}))
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        page.set_content("""
+        <input aria-label=State id=region readonly role=combobox aria-controls=states
+          aria-expanded=false onclick="states.hidden=false;this.ariaExpanded='true'">
+        <div role=listbox hidden id=states>
+          <div role=option>Ohio</div>
+          <div role=option onclick="region.value=this.textContent;states.hidden=true;
+            region.ariaExpanded='false'">Oregon</div>
+        </div>
+        <input readonly aria-label=State>
+        <input readonly aria-readonly=true role=combobox aria-label=State aria-controls=states>
+        """)
+        reply = session.Session(Config(record=str(record)), page).read()
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == ["Oregon", "", ""]
+        assert reply["status"] == "done" and reply["filled"]["record"] == 1
+
+
+def test_rules_only_never_requests_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = import_module("formmatic.local")
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    record.write_text(
+        json.dumps(
+            {
+                "facts": [
+                    {
+                        "id": "A",
+                        "fact_key": "travel.destination",
+                        "value": "Coral Bay",
+                        "status": "known",
+                    },
+                    {"id": "B", "fact_key": "travel.meal", "value": "Rice", "auto_fill": False},
+                    {
+                        "id": "C",
+                        "fact_key": "work.annual_income",
+                        "value": "10000",
+                        "status": "known",
+                    },
+                ]
+            }
+        )
+    )
+    with (
+        sync_playwright() as pw,
+        pw.chromium.launch() as browser,
+        mock.patch.object(local, "_request", side_effect=AssertionError("model request")),
+    ):
+        page = browser.new_page()
+        page.set_content("""
+        <input aria-label="Destination"><input aria-label="Previous destination">
+        <input aria-label="Meal"><input aria-label="Monthly income">
+        <fieldset><legend>Guest</legend><input aria-label="Destination"></fieldset>
+        """)
+        result = local.local_fill(session.Session(Config(record=str(record)), page), "rules-only")
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            "Coral Bay",
+            "",
+            "",
+            "",
+            "",
+        ]
+        assert result["local"]["calls"] == 0 and "record" not in result
+
+
+def test_optional_field_model_needs_independent_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    record.write_text(json.dumps({"contact": {"email": "alex@example.test"}}))
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        for category, score, expected in [
+            ("Email", 8, "alex@example.test"),
+            ("Email", 1, ""),
+            ("CC Name", 8, ""),
+        ]:
+            model = tmp_path / f"{category}-{score}.json"
+            model.write_text(
+                json.dumps({"classes": [category, "Other"], "weights": {}, "intercept": [score, 0]})
+            )
+            monkeypatch.setenv("FORMMATIC_FIELD_MODEL", str(model))
+            page.goto("about:blank")
+            page.set_content("""
+            <input id=email required autocomplete=email>
+            <input name=email>
+            <input name=guardian_email autocomplete=email>
+            <input name=email autocomplete=email class="guardian-contact">
+            <fieldset><legend>Guardian</legend><input name=email autocomplete=email></fieldset>
+            <input aria-label="Question" class="do-not-send" value="private-existing">
+            """)
+            reply = session.Session(Config(record=str(record)), page, compact=True).read()
+            assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+                expected,
+                "",
+                "",
+                "",
+                "",
+                "private-existing",
+            ]
+            assert "do-not-send" not in json.dumps(reply)
+            if category.startswith("CC"):
+                assert reply["status"] == "incomplete"
+
+
+def test_job_resolution_respects_conflicts_and_permissions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    record.write_text(
+        json.dumps(
+            {
+                "work": {"company": "Old Co"},
+                "social": {"employer": "New Co", "website": "javascript:alert(1)"},
+                "facts": [
+                    {
+                        "id": "Y",
+                        "fact_key": "work.years_experience",
+                        "value": "12",
+                        "auto_fill": False,
+                    }
+                ],
+            }
+        )
+    )
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        page.set_content("""
+        <input aria-label="Current company">
+        <input aria-label="Personal website">
+        <input aria-label="Years of experience">
+        """)
+        reply = session.Session(Config(record=str(record)), page).read()
+        assert len(reply["questions"]) == 3
+        assert not any(page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)"))
+
+
+def test_inert_metadata_does_not_delay_static_forms() -> None:
+    inspect = import_module("fill_tools.inspect_form").inspect_form
+    observe = import_module("fill_tools.apply_form").needs_observation
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        page.set_content("""
+        <script type="application/ld+json">{"name":"Example"}</script>
+        <input aria-label=Email>
+        """)
+        assert not observe(page, inspect(page))
+        page.evaluate("""() => document.querySelector('input').addEventListener(
+            'input', () => setTimeout(() => document.body.append('ready'), 250))""")
+        assert observe(page, inspect(page))
+
+
+def test_batch_rechecks_a_formatted_phone_before_continuing() -> None:
+    inspect = import_module("fill_tools.inspect_form").inspect_form
+    apply = import_module("fill_tools.apply_form").apply_batch
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        page.set_content("""
+        <input aria-label="Phone" type=tel><input aria-label="Email" type=email>
+        <script>
+        const phone = document.querySelector("input");
+        phone.addEventListener("input", () => phone.value = "(415) 555-0136");
+        phone.addEventListener("change", () => window.confirmed = true);
+        </script>
+        """)
+        phone, email = inspect(page).fields
+        assert apply(page, [(phone, "4155550136"), (email, "alex@example.test")]) == [True]
+        assert page.evaluate("window.confirmed")
+        assert page.locator("input").last.input_value() == ""
+        page.locator("input").first.evaluate("el => el.value = ''")
+        phone = inspect(page).fields[0]
+        assert apply(page, [(phone, "4155550135"), (email, "alex@example.test")]) == [False]
+
+
+def test_specific_experience_is_not_a_career_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    fact = {"id": "Y", "fact_key": "work.years_experience", "value": "7"}
+    record.write_text(json.dumps({"facts": [fact]}))
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        page.set_content("""
+        <fieldset><legend>Accounting</legend>
+          <input aria-label="Years of experience" type=number>
+        </fieldset>
+        <input aria-label="Total years of experience"><small>Python only</small>
+        """)
+        session.Session(Config(record=str(record)), page).read()
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == ["", ""]

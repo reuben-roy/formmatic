@@ -66,6 +66,11 @@ class Rule:
     section: str = ""
     exclude: tuple[str, ...] = ()
     options: tuple[tuple[str, str], ...] = ()
+    alternatives: tuple[str, ...] = ()
+
+    def source(self, record: Any) -> str | None:
+        keys = [k for k in (self.key, *self.alternatives) if k in record.base or k in record.by_key]
+        return keys[0] if len(keys) == 1 else None
 
     def matches(self, field: Field) -> bool:
         return (not self.section or normalized(field.section) == self.section) and not any(
@@ -100,9 +105,19 @@ def _rule(item: dict[str, Any]) -> Rule:
 def load_rules() -> dict[str, Rule]:
     rules = {label: Rule(key) for key, labels in ALIASES.items() for label in labels}
     path = os.getenv("FORMMATIC_MAPPINGS")
-    if not path:
-        return rules
-    items = json.loads(Path(path).read_text())
+    if path:
+        _load_custom(rules, Path(path))
+    rules["personal website"] = Rule("social.portfolio_url", alternatives=("social.website",))
+    company = Rule("work.company", alternatives=("social.employer",))
+    for label in ("current company", "current company name", "present company"):
+        rules.setdefault(label, company)
+    for label in ("years of experience", "total years of experience", "years of work experience"):
+        rules.setdefault(label, Rule("work.years_experience"))
+    return rules
+
+
+def _load_custom(rules: dict[str, Rule], path: Path) -> None:
+    items = json.loads(path.read_text())
     if not isinstance(items, list):
         raise ValueError("Mappings must be a list")
     for item in cast(list[dict[str, Any]], items):
@@ -114,7 +129,6 @@ def load_rules() -> dict[str, Rule]:
             if not name or name in rules or RESERVED.search(name) or refuse_reason(name, ""):
                 raise ValueError("Duplicate or reserved mapping label")
             rules[name] = rule
-    return rules
 
 
 def _answer(value: Any, ref: str) -> dict[str, Any]:
@@ -175,6 +189,23 @@ def option_for(field: Field, record: Any, key: str, value: str) -> str | None:
     return None
 
 
+def _compatible(field: Field, key: str) -> bool:
+    hints = {
+        "contact.email": "email",
+        "contact.address.line2": "address-line2",
+        "work.company": "organization",
+        "social.employer": "organization",
+        "social.website": "url",
+    }
+    if key == "work.years_experience" and (
+        field.type not in {"number", "text", "select"}
+        or normalized(field.section) not in {"", "work", "employment", "work experience"}
+        or normalized(field.hint) not in {"", "years", "whole years"}
+    ):
+        return False
+    return field.autocomplete in ("", "off", hints.get(key, "url" if key.endswith("_url") else ""))
+
+
 def mapped(field: Field, record: Any, path: str | None) -> dict[str, Any] | None:
     label = normalized(field.label)
     if field.type == "repeat":
@@ -190,9 +221,8 @@ def mapped(field: Field, record: Any, path: str | None) -> dict[str, Any] | None
         or refuse_reason(field.asked(), field.hint)
     ):
         return None
-    key = rule.key
-    hints = {"contact.email": "email", "contact.address.line2": "address-line2"}
-    if field.autocomplete not in ("", "off", hints.get(key, "url" if key.endswith("_url") else "")):
+    key = rule.source(record)
+    if key is None or not _compatible(field, key):
         return None
     facts = record.by_key.get(key, [])
     value = record.base.get(key)
@@ -201,13 +231,16 @@ def mapped(field: Field, record: Any, path: str | None) -> dict[str, Any] | None
         return None
     if facts:
         value, ref = facts[0].get("value"), facts[0].get("id")
+        if facts[0].get("auto_fill") is False or record.facts.get(ref) is not facts[0]:
+            ref = None
     if not ref or type(value) not in (str, int) or not str(value).strip():
         return None
     return _scalar(field, record, key, ref, str(value))
 
 
 def _scalar(field: Field, record: Any, key: str, ref: str, value: str) -> dict[str, Any] | None:
-    if (key.endswith("_url") or field.type == "url") and not _url_ok(value):
+    url = key.endswith("_url") or key == "social.website" or field.type == "url"
+    if url and not _url_ok(value):
         return None
     if field.options and value not in field.options:
         choice = option_for(field, record, key, value)

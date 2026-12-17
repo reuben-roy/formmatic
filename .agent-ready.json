@@ -30,12 +30,33 @@
         "uv",
         "run",
         "--frozen",
+        "python",
+        "-m",
         "pytest",
         "--collect-only",
         "--verbosity=-1",
         "--color=no",
-        "tests/test_limits.py",
-        "tests/test_scenarios.py"
+        "tests",
+        "-k",
+        "test_limits or test_scenarios or test_coverage"
+      ],
+      "pattern": "^(.+::.+)$"
+    },
+    {
+      "check": "performance",
+      "run": [
+        "uv",
+        "run",
+        "--frozen",
+        "python",
+        "-m",
+        "pytest",
+        "--collect-only",
+        "--verbosity=-1",
+        "--color=no",
+        "tests",
+        "-k",
+        "test_scripting or test_performance"
       ],
       "pattern": "^(.+::.+)$"
     }
@@ -50,7 +71,11 @@
     "bench/harness/passports.py",
     "bench/harness/runtime.js",
     ".codex/**",
-    "scripts/agent-hooks/**"
+    "scripts/agent-hooks/**",
+    "bench/local_pairs.py",
+    "bench/coverage_check.py",
+    "bench/coverage_floor.json",
+    "bench/harness/serve.py"
   ],
   "review": [
     "**/package*.json",
@@ -82,6 +107,14 @@
       "before": "if OTHER.search(context) or (",
       "after": "if False or (",
       "expect": "guardian must stay empty"
+    },
+    {
+      "name": "Detect a fallback to individual browser writes",
+      "check": "performance",
+      "path": "packages/formmatic/formmatic/session.py",
+      "before": "if end - i > 1:",
+      "after": "if end - i > 999:",
+      "expect": "Static contact fields must use a single batch"
     }
   ],
   "journeys": [
@@ -104,6 +137,21 @@
       "check": "scenarios",
       "name": "List unresolved citation and browser risks",
       "evidence": "open-risks.json"
+    },
+    {
+      "name": "Complete 55 short forms offline within the time and token budgets",
+      "evidence": "short-forms.json",
+      "check": "performance"
+    },
+    {
+      "name": "Batch four contact fields without an unnecessary wait",
+      "evidence": "static.json",
+      "check": "performance"
+    },
+    {
+      "name": "Check complex form coverage floors and record fixture availability",
+      "evidence": "coverage.json",
+      "check": "scenarios"
     }
   ],
   "exceptions": {

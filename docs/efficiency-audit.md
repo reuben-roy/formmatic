@@ -211,7 +211,15 @@ The auto claim and lease guarantor forms still have zero correct first-call fill
 
 ### Reproduction and rejection checks
 
-Run from the repository root with the original private synthetic export, rendered fixtures and dependencies. The two commands use independent Chromium sessions. The comparison rejects reduced sample counts, scores below 40%, scored wrong, unsafe or fabricated answers, and differences in per-template outcomes across the two modes. The benchmark itself checks for submission. Ordinary CI runs the disposable control tests without requiring these private data files.
+Run from the repository root with the original private synthetic export and rendered fixtures. The two commands use independent Chromium sessions. The comparison rejects reduced sample counts, lost correct answers or complete forms within any family, wrong, unsafe or fabricated answers, and differences in per-template outcomes across the two modes. The browser checks for submission.
+
+### Regression checks
+
+The baseline for this version comes from a new full run of the current application. It requires at least 4,220 of 7,892 answerable fields and 16 complete forms across 520 cases, with each family held to its own counts in `bench/coverage_floor.json`. The earlier 4,244 result above is historical. CI replays the corpus when both `bench/harness/data/synthea_passports.json` and `bench/site` are installed. Without either it exercises the scoring contract, including a loss masked by a gain on another family, and records fixture absence in `.checks/artifacts/scenarios/coverage.json`. A partial installation fails.
+
+Every push and CI run exercises 11 synthetic short forms five times in Chromium using rules-only matching. All 360 answerable slots must be correct and unknowns must stay empty, with no model calls or submissions. The 5.5 second total and 180 ms per-design median cover in-session fill time and allow for host variation. Static contact fields must use one batch without a reveal wait. Inspect `.checks/artifacts/performance/short-forms.json` for timings. Run `scripts/check push --only performance` for a focused check.
+
+The 2,000-field matrix requires 744 correct applicant values and all 1,200 other-person fields held. The 100-fact response must fit in 230 tokens including a variable revision hash. These are serialized response sizes. The known risk allowance is zero. To tighten code quality limits after fixes, compare `uv run --frozen scripts/checks/debt basedpyright --inventory` with `.checks-python.json`, repeat with `ruff`, `ruff-format` and `python-health`, then review any reductions separately. New file and rule combinations have zero allowance.
 
 ```sh
 mkdir -p .checks/coverage

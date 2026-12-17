@@ -127,6 +127,21 @@ formmatic fill --compact
 
 Use the upload ID returned by the latest read of the current tab. A replaced control needs a fresh ID. This command accepts a regular PDF, PNG or JPEG up to 10 MiB, checks the file header and the site's accepted types, and refuses to replace an existing file. It verifies the name, type and content digest twice after selection. This verifies the browser's attachment only. If the page removes it, check the website before retrying. Handle hidden upload widgets and embedded uploads directly on the page. File paths are accepted only by the explicit CLI command.
 
+### Match extra fields without a language model
+
+Run `formmatic fill --local-model rules-only` or set `FORMMATIC_LOCAL_MODEL=rules-only` for MCP. This mode can resolve a short, exact label such as “Destination” from a single eligible `travel.destination` fact. It leaves ambiguous questions for review and reports zero model calls. Reproduce the short-form check with `uv run --frozen python bench/local_pairs.py --repeats 5 rules-only`.
+
+The default pass also recognizes “Current company” from `work.company` or `social.employer`, “Years of experience” from `work.years_experience`, and “Personal website” from `social.portfolio_url` or `social.website`. Supply only one source for each answer. Conflicting sources require review.
+
+For experimental field recognition, train a local classifier from Mozilla JSONL rows with `ml_dataset`, `html_cleaned` and `label` keys. The trainer fits only the training split and reports separate validation, test and previously unseen feature scores.
+
+```sh
+uv run --frozen --with scikit-learn==1.10.0 python bench/train_fields.py /path/to/moz.jsonl /path/to/fields.json
+FORMMATIC_FIELD_MODEL=/path/to/fields.json formmatic fill --local-model rules-only
+```
+
+The optional classifier reads HTML attributes locally. A suggested purpose alone cannot authorize a write. For unlabeled contact fields, high confidence must agree with the control identifiers and autocomplete type, with no conflicting context. Likely payment and password fields are withheld. Use only a trusted model file. Leave `FORMMATIC_FIELD_MODEL` unset to disable this feature.
+
 ### Match fields with an installed local model
 
 With Ollama running on this computer and a local chat model already installed, try the following command on a form you trust.

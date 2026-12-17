@@ -53,7 +53,19 @@ GYM = {
     "EmployerName": "Orchard Goods",
 }
 TAGS = {"email", "text", "tel", "number", "date", "search"}
-KEEP = {"aria-label", "placeholder", "autocomplete", "title", "name", "type"}
+KEEP = {
+    "id",
+    "class",
+    "inputmode",
+    "maxlength",
+    "data-label",
+    "aria-label",
+    "placeholder",
+    "autocomplete",
+    "title",
+    "name",
+    "type",
+}
 
 
 class Controls(HTMLParser):

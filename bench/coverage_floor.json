@@ -1,0 +1,122 @@
+{
+  "primary_care_registration": {
+    "calls": 10,
+    "answerable": 234,
+    "answerable_correct": 182,
+    "full_form": 0
+  },
+  "urgent_care_history": {
+    "calls": 10,
+    "answerable": 125,
+    "answerable_correct": 98,
+    "full_form": 2
+  },
+  "insurance_update": {
+    "calls": 10,
+    "answerable": 150,
+    "answerable_correct": 112,
+    "full_form": 1
+  },
+  "rental_application": {
+    "calls": 10,
+    "answerable": 130,
+    "answerable_correct": 120,
+    "full_form": 5
+  },
+  "specialty_medication_intake": {
+    "calls": 30,
+    "answerable": 318,
+    "answerable_correct": 206,
+    "full_form": 0
+  },
+  "cardiology_previsit": {
+    "calls": 30,
+    "answerable": 461,
+    "answerable_correct": 294,
+    "full_form": 0
+  },
+  "hospital_preadmission": {
+    "calls": 30,
+    "answerable": 472,
+    "answerable_correct": 167,
+    "full_form": 0
+  },
+  "telehealth_consent": {
+    "calls": 30,
+    "answerable": 308,
+    "answerable_correct": 277,
+    "full_form": 0
+  },
+  "behavioral_health_intake": {
+    "calls": 30,
+    "answerable": 231,
+    "answerable_correct": 203,
+    "full_form": 8
+  },
+  "hospital_full_registration": {
+    "calls": 30,
+    "answerable": 1169,
+    "answerable_correct": 766,
+    "full_form": 0
+  },
+  "auto_insurance_claim": {
+    "calls": 30,
+    "answerable": 330,
+    "answerable_correct": 0,
+    "full_form": 0
+  },
+  "university_enrollment": {
+    "calls": 30,
+    "answerable": 510,
+    "answerable_correct": 408,
+    "full_form": 0
+  },
+  "job_application": {
+    "calls": 30,
+    "answerable": 480,
+    "answerable_correct": 335,
+    "full_form": 0
+  },
+  "dental_new_patient": {
+    "calls": 30,
+    "answerable": 453,
+    "answerable_correct": 140,
+    "full_form": 0
+  },
+  "gym_membership": {
+    "calls": 30,
+    "answerable": 337,
+    "answerable_correct": 219,
+    "full_form": 0
+  },
+  "emergency_triage": {
+    "calls": 30,
+    "answerable": 472,
+    "answerable_correct": 234,
+    "full_form": 0
+  },
+  "lease_guarantor": {
+    "calls": 30,
+    "answerable": 407,
+    "answerable_correct": 0,
+    "full_form": 0
+  },
+  "school_health_clearance": {
+    "calls": 30,
+    "answerable": 535,
+    "answerable_correct": 179,
+    "full_form": 0
+  },
+  "travel_insurance_app": {
+    "calls": 30,
+    "answerable": 389,
+    "answerable_correct": 86,
+    "full_form": 0
+  },
+  "vision_clinic_intake": {
+    "calls": 30,
+    "answerable": 381,
+    "answerable_correct": 194,
+    "full_form": 0
+  }
+}

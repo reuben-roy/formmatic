@@ -10,7 +10,9 @@ git -c core.quotePath=false ls-files --cached --others --exclude-standard -- \
 
 set --
 while IFS= read -r path; do
-  [ -n "$path" ] && [ -f "$path" ] || continue
+  if [ -z "$path" ] || [ ! -f "$path" ]; then
+    continue
+  fi
   case "$(head -n 1 "$path")" in
     *zsh) zsh -n "$path" ;;
     *) set -- "$@" "$path" ;;

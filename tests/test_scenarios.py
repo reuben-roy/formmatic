@@ -168,10 +168,11 @@ def test_matrix(config: Config) -> None:
         evidence("matrix", {"current": current, "prototype": proposed})
         assert sum(current.values()) == sum(proposed.values()) == 2000
         assert current.get("wrong", 0) == 0
-        assert current["correct"] >= 368
-        assert current.get("wrong_person", 0) <= (0 if os.getenv("FORMMATIC_STRICT") else 368)
+        assert current["correct"] >= 744
+        assert current.get("wrong_person", 0) == 0
+        assert current["held"] == 1200
         assert proposed.get("wrong_person", 0) == proposed.get("wrong", 0) == 0
-        assert proposed["correct"] >= 600
+        assert proposed["correct"] >= 744
         browser.close()
 
 
@@ -180,7 +181,7 @@ def test_scripting(config: Config) -> None:
         browser = pw.chromium.launch()
         page = browser.new_page()
         sizes = payload(page, config, 100)
-        assert sizes["current"] <= (340 if os.getenv("FORMMATIC_STRICT") else 1928)
-        assert sizes["scoped"] <= 340 and sizes["minimal"] < 65
+        assert sizes["current"] <= 230
+        assert sizes["scoped"] <= 230 and sizes["minimal"] <= 49
         evidence("scripting", {"tokens": sizes, "writes": speed(page, 25, 3)})
         browser.close()

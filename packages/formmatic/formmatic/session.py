@@ -314,6 +314,7 @@ class Session:
                 item, data, _ = plan[end]
                 if (
                     not item.plain
+                    or (item.type == "number" and not str(data.get("value", "")).isdigit())
                     or item.frame != field.frame
                     or data["decision"] != "fill"
                     or not isinstance(data["value"], str)

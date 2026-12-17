@@ -41,7 +41,7 @@ DOMAINS = frozenset(
 BLOCK = re.compile(
     r"\b(?:code|license|identification|dob|birth|id|payment|balance|bank|card|tax|"
     r"history|previous|former|another|alternate|new|other|reference|secondary|"
-    r"contact|address|mobile|name|phone|email|number to call|secret|personal)\b",
+    r"contact|address|mobile|name|phone|email|number to call|secret|personal|key|credential)\b",
     re.I,
 )
 INSTRUCTIONS = (
@@ -211,14 +211,28 @@ def _classify(model: str, batch: list[Pair], usage: Data) -> list[bool]:
     return decisions
 
 
-def _batch(session: Session, seen: set[str]) -> list[Pair]:
+def _exact(field: Field, pair: Pair) -> bool:
+    domain, _, part = pair.key.partition(".")
+    if field.hint or field.group or field.question or field.section.casefold() not in {"", domain}:
+        return False
+    if domain in {"employment", "work", "housing", "education"}:
+        return False
+    label = field.label.casefold().strip(" :*?").removeprefix("your ").removeprefix("preferred ")
+    phrase = part.replace("_", " ")
+    choices = {phrase, f"{domain} {phrase}"}
+    if field.type == "date":
+        choices.add(phrase + " date")
+    return label in choices
+
+
+def _batch(session: Session, seen: set[str], *, exact: bool) -> list[Pair]:
     result: list[Pair] = []
     for f in inspect_form(session.page).fields:
         qid = session.state["pending"].get(f.key)
         if qid and qid not in seen:
             seen.add(qid)
             pair = _candidate(f, session.record, qid)
-            if pair:
+            if pair and (not exact or _exact(f, pair)):
                 result.append(pair)
             if len(result) >= 12:
                 break
@@ -234,17 +248,18 @@ def local_fill(session: Session, model: str) -> Data:
     report = session.read()
     seen: set[str] = set()
     usage: Data = {"model": model, "calls": 0, "input": 0, "output": 0, "seconds": 0.0}
+    exact = model == "rules-only"
     for _ in range(12):
         if report["status"] != "needs_answers":
             break
-        batch = _batch(session, seen)
+        batch = _batch(session, seen, exact=exact)
         if not batch:
             break
         start = time.perf_counter()
         try:
-            if not usage["calls"]:
+            if not exact and not usage["calls"]:
                 _check(model)
-            decisions = _classify(model, batch, usage)
+            decisions = [True] * len(batch) if exact else _classify(model, batch, usage)
             answers = [
                 {"id": item.question, "value": item.value, "evidence": [item.ref]}
                 for item, ok in zip(batch, decisions, strict=True)
