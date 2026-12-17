@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from importlib.metadata import version
@@ -23,8 +24,11 @@ SCRIPTS = [
 def test_browser_script(script: str, tmp_path: Path) -> None:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FORMMATIC_", "FORM_MEMORY_"))}
     env["FORMMATIC_HOME"] = str(tmp_path)
-    with sync_playwright() as pw:
-        env["FORMMATIC_CHROME"] = pw.chromium.executable_path
+    chrome = shutil.which("google-chrome") if sys.platform == "linux" else None
+    if chrome is None:
+        with sync_playwright() as pw:
+            chrome = pw.chromium.executable_path
+    env["FORMMATIC_CHROME"] = chrome
     assert Path(env["FORMMATIC_CHROME"]).is_file()
     env["PYTHONPATH"] = os.pathsep.join(
         str(Path("packages", name).resolve()) for name in ("formmatic", "fill-tools", "form-memory")
