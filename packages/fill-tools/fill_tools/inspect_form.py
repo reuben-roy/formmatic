@@ -8,9 +8,10 @@ from typing import Any
 from playwright.sync_api import Error, Page
 
 from .projections import mark_components
+from .recognition import ATTRIBUTES, Classifier, configured, confirmed, features
 from .subjects import mark_subjects
 
-EXTRACT = r"""() => {
+EXTRACT = r"""attributes => {
   const deep = (root, out = []) => { root.querySelectorAll('*').forEach((el) => { out.push(el); if (el.shadowRoot) deep(el.shadowRoot, out); }); return out; };
   const els = deep(document);
   const squash = (t) => (t || '').normalize('NFC')
@@ -92,7 +93,9 @@ EXTRACT = r"""() => {
     if (described) return squash(byId(el, described)?.textContent);
     const start = el.closest('label') || el;
     for (const node of [start.nextElementSibling, el.closest('fieldset')?.querySelector('legend')?.nextElementSibling]) {
-      if (node && !node.matches('input,select,textarea,label,button,fieldset,table,ul') && !node.querySelector('input,select,textarea') && node.textContent.length < 160) return squash(node.textContent);
+      if (node && !node.matches('input,select,textarea,label,button,fieldset,table,ul,h1,h2,h3,h4,h5,h6,[role=heading],legend') &&
+          !node.querySelector('input,select,textarea') && node.textContent.length < 160)
+        return squash(node.textContent);
     }
     return '';
   };
@@ -103,7 +106,10 @@ EXTRACT = r"""() => {
   const selector = el => el.id && !duplicates.has(el.id)
     ? `[id="${quote(el.id)}"]` : tag(el);
   const editable = el =>
-    !el.matches(':disabled,[readonly],[aria-disabled=true],[aria-readonly=true]') &&
+    !el.matches(':disabled,[aria-disabled=true],[aria-readonly=true]') &&
+    (!el.hasAttribute('readonly') || el.matches(
+      'input[role=combobox]:is([aria-controls],[aria-owns])[aria-expanded]'
+    )) &&
     !['password','file','hidden','submit','image','reset'].includes(el.type) &&
     (el.type !== 'button' || el.matches('[role=combobox]')) &&
     !/(^|\s)(cc-|current-password|new-password|one-time-code)/.test(el.autocomplete || '');
@@ -116,11 +122,17 @@ EXTRACT = r"""() => {
   const details = el => {
     if (el.getRootNode() === document && el.matches('input,textarea')) quick.set(selector(el), el);
     return {
+      metadata: attributes && Object.fromEntries(attributes.filter(k => el.hasAttribute(k))
+        .map(k => [k, el.getAttribute(k).slice(0,160)])),
+      tag: el.localName,
+      nearby: !!attributes && !named(el) && !!squash(
+        el.previousSibling?.textContent || el.previousElementSibling?.textContent
+      ),
       scope: scope(el),
       autocomplete: el.autocomplete || '',
       edited: window.__ffEdits.get(el) === el.value && el.value !== undefined,
-      plain: ['text','email','url'].includes(el.type) && el.getRootNode() === document &&
-        !el.matches('[role],[list],[multiple],[pattern],[maxlength],[oninput],[onchange],[onblur],[onfocus],[inputmode],[data-mask]')
+      plain: ['text','email','url','tel','number'].includes(el.type) && el.getRootNode() === document &&
+        !el.matches('[role],[list],[multiple],[pattern],[min],[max],[step],[maxlength],[oninput],[onchange],[onblur],[onfocus],[inputmode],[data-mask]')
     };
   };
   const fields = [];
@@ -146,6 +158,7 @@ EXTRACT = r"""() => {
     const box = btn.closest('fieldset') || btn.parentElement;
     const inputs = [...box.querySelectorAll('input,textarea')].filter(shown);
     if (!inputs.length || !inputs.every(editable)) continue;
+    if (inputs.some(i => i.matches('[role=combobox]'))) continue;
     if (inputs.some(i => i.type !== 'text' && i.tagName !== 'TEXTAREA' && i.type !== 'date' &&
         i.type !== 'number')) continue;
     const row = inputs[0].closest('tr,li') || inputs[0].closest('label')?.parentElement || inputs[0].parentElement;
@@ -253,7 +266,7 @@ EXTRACT = r"""() => {
     return e && e.isConnected && e.value === value && shown(e) && editable(e);
   });
   const reactive = els.some(e => e.matches('[oninput],[onchange],[aria-busy=true]'));
-  return { dormant, reactive, uploads, blockers, fields: fields.filter((f) => f.selector && (f.label || f.question)),
+  return { dormant, reactive, uploads, blockers, fields: fields.filter((f) => f.selector && (f.label || f.question || f.metadata)),
     has_next: !!next, alert, title: document.title };
 }"""
 
@@ -279,6 +292,7 @@ class Field:
     separate: bool = False
     phone_channel: str = ""
     edited: bool = False
+    purpose: str = ""
     plain: bool = False
     owner: str = ""
     scope: str = ""
@@ -296,6 +310,8 @@ class Field:
 
     def public(self) -> dict:
         row = {"field_key": self.key, "question": self.asked(), "type": self.type}
+        if self.purpose:
+            row["suggested_purpose"] = self.purpose
         if self.hint:
             row["hint"] = self.hint
         if self.options:
@@ -333,6 +349,20 @@ class FormSchema:
         }
 
 
+def _recognize(raw: dict[str, Any], model: Classifier, blockers: list[str]) -> bool:
+    attrs = raw["metadata"]
+    prediction = model.predict(features(raw["tag"], attrs))
+    if prediction.sensitive and (prediction.sensitive_match or prediction.confidence >= 0.5):
+        if not raw["value"]:
+            blockers.append("Review sensitive field")
+        return False
+    if not raw["label"] and not raw["section"] and not raw["hint"] and not raw["nearby"]:
+        raw["label"] = confirmed(attrs, prediction)
+    if prediction.confidence >= 0.75 and prediction.category != "Other":
+        raw["purpose"] = prediction.category
+    return bool(raw["label"] or raw.get("question"))
+
+
 def inspect_form(page: Page) -> FormSchema:
     """One schema across the page and its same-origin frames. Each field's key stays the same between inspections."""
     fields: list[Field] = []
@@ -340,9 +370,10 @@ def inspect_form(page: Page) -> FormSchema:
     blockers: list[str] = []
     reactive = False
     has_next, alert, frames, dormant = False, "", list(page.frames), False
+    model = configured()
     for index, frame in enumerate(frames):
         try:
-            found = frame.evaluate(EXTRACT)
+            found = frame.evaluate(EXTRACT, ATTRIBUTES if model else None)
         except Error as exc:
             raise RuntimeError(f"Cannot inspect form frame {index}") from exc
         uploads.extend({**u, "frame": index} for u in found["uploads"])
@@ -353,6 +384,8 @@ def inspect_form(page: Page) -> FormSchema:
         alert = alert or found["alert"]
         start = len(fields)
         for raw in found["fields"]:
+            if model and raw.get("metadata") is not None and not _recognize(raw, model, blockers):
+                continue
             row = {k: v for k, v in raw.items() if k in Field.__dataclass_fields__}
             key = [
                 index,

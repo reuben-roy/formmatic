@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> None:
     f = sub.add_parser("fill")
     f.add_argument("url", nargs="?")
     f.add_argument("--restart", action="store_true")
-    f.add_argument("--local-model", help="Resolve label matches with an installed Ollama model")
+    f.add_argument("--local-model", help="Use rules-only or an installed Ollama model")
     a = sub.add_parser("answer")
     for command in (a, f):
         command.add_argument(

@@ -257,11 +257,14 @@ def main() -> None:
         config = Config(record=str(record))
         page = browser.new_page()
         for model in args.models:
-            ask(client, model, {"questions": [], "record": {}})
+            if model != "rules-only":
+                ask(client, model, {"questions": [], "record": {}})
             for repeat in range(args.repeats):
                 for index, case in enumerate(CASES):
                     arms = ["plain", "local" if args.local else "formmatic"]
-                    if (repeat + index) % 2:
+                    if model == "rules-only":
+                        arms = ["local"]
+                    elif (repeat + index) % 2:
                         arms.reverse()
                     for arm in arms:
                         run = {"model": model, "case": case, "repeat": repeat, "arm": arm}
