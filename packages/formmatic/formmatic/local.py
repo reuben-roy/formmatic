@@ -147,8 +147,18 @@ def _related(key: str, field: Field, label: set[str]) -> bool:
 def _candidate(field: Field, record: Record, qid: str) -> Pair | None:
     if not _eligible(field, record):
         return None
-    label = _label_terms(field.label)
-    keys = [k for k in record.by_key if _related(k, field, label)]
+    text = field.label.strip().casefold()
+    scope = ""
+    if "'" in text:
+        owned = re.fullmatch(
+            r"(?:what is |what's |please enter )?your (pet|vehicle)'s ([a-z ]+)\??", text
+        )
+        if not owned:
+            return None
+        scope = owned[1] + "."
+        text = owned[2]
+    label = _label_terms(text)
+    keys = [k for k in record.by_key if k.startswith(scope) and _related(k, field, label)]
     if len(keys) != 1 or keys[0] in record.base:
         return None
     key = keys[0]

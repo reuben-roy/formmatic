@@ -1846,3 +1846,62 @@ def test_local_question_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
             facts[-1]["value"],
             "",
         ]
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_local_possessive_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apostrophe: str
+) -> None:
+    local = import_module("formmatic.local")
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    facts = {"pet.breed": "Beagle", "vehicle.color": "Blue", "volunteer.interests": "Gardening"}
+    record.write_text(
+        json.dumps(
+            {
+                "facts": [
+                    {"id": str(i), "fact_key": key, "value": value, "status": "known"}
+                    for i, (key, value) in enumerate(facts.items())
+                ]
+            }
+        )
+    )
+    pet = f"What is your pet{apostrophe}s breed?"
+    car = f"Your vehicle{apostrophe}s color"
+    blocked = [
+        f"What is their pet{apostrophe}s breed?",
+        f"What is your guest{apostrophe}s pet{apostrophe}s breed?",
+        f"What is your volunteer{apostrophe}s interests?",
+        f"What is your pet{apostrophe}s previous breed?",
+        f"What is your pet{apostrophe}s registration code?",
+        f"What is your pet{apostrophe}s age?",
+        f"What is your pets{apostrophe} breed?",
+    ]
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        page.set_content(
+            "".join(f'<input aria-label="{label}">' for label in [pet, car, *blocked])
+            + f'<fieldset><legend>Guardian</legend><input aria-label="{pet}"></fieldset>'
+        )
+        with mock.patch.object(local, "_request") as request:
+            request.side_effect = [
+                {"model_info": {"test": True}},
+                {
+                    "done": True,
+                    "message": {"content": "[true,true]"},
+                    "prompt_eval_count": 35,
+                    "eval_count": 5,
+                },
+            ]
+            result = local.local_fill(session.Session(Config(record=str(record)), page), "demo:1b")
+            assert result["local"]["calls"] == 1
+            assert json.loads(request.call_args.args[1]["messages"][1]["content"]) == [
+                ["What is your pet's breed?", "pet.breed"],
+                ["Your vehicle's color", "vehicle.color"],
+            ]
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            "Beagle",
+            "Blue",
+            *([""] * (len(blocked) + 1)),
+        ]
