@@ -263,3 +263,11 @@ class ValidateGrounding(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_contact_phone_requires_self_context():
+    assert value(field("Contact Phone Number", "tel")) == "555-397-6963"
+    assert value(field("Your contact telephone", "tel")) == "555-397-6963"
+    for role in ["Emergency contact", "Guest", "Witness", "Previous employer", "Guardian"]:
+        assert value(field("Contact phone number", "tel", section=role)) is None
+    assert value(field("Backup contact phone", "tel")) is None

@@ -1290,7 +1290,7 @@ def test_local_matching(tmp_path: Path) -> None:
 
         def read():
             page.goto("about:blank")
-            page.set_content("""<form><input aria-label="Destination">
+            page.set_content("""<form><input aria-label="Please enter your destination">
             <input aria-label="Activity"><input aria-label="Meal">
             <input aria-label="Current landlord name">
             <section role=group aria-label="Witness"><input aria-label="Branch"></section>
@@ -1310,7 +1310,7 @@ def test_local_matching(tmp_path: Path) -> None:
             assert request.call_count == 2
             assert "record" not in reply and "Glasgow" not in json.dumps(reply)
             assert json.loads(request.call_args.args[1]["messages"][1]["content"]) == [
-                ["Destination", "travel.destination"]
+                ["Please enter your destination", "travel.destination"]
             ]
             assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
                 "Glasgow",
@@ -1724,3 +1724,125 @@ def test_specific_experience_is_not_a_career_total(
         """)
         session.Session(Config(record=str(record)), page).read()
         assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == ["", ""]
+
+
+@pytest.mark.parametrize("model", ["rules-only", "demo:1b"])
+def test_local_exact_before_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    local = import_module("formmatic.local")
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    keys = [
+        "travel.airline",
+        "travel.destination",
+        "volunteer.availability",
+        "volunteer.interests",
+        "library.branch",
+    ]
+    values = ["Air Example", "Lyon", "Tuesdays", "Baking", "West"]
+    record.write_text(
+        json.dumps(
+            {
+                "facts": [
+                    {"id": str(i), "fact_key": k, "value": v, "status": "known"}
+                    for i, (k, v) in enumerate(zip(keys, values, strict=True))
+                ]
+            }
+        )
+    )
+    with (
+        sync_playwright() as pw,
+        pw.chromium.launch() as browser,
+        mock.patch.object(
+            local, "_request", side_effect=AssertionError("exact fields require no inference")
+        ),
+    ):
+        page = browser.new_page()
+        page.set_content("""
+        <input aria-label="Airline"><input aria-label="Destination">
+        <input aria-label="Availability"><input aria-label="Volunteer interests">
+        <input aria-label="Preferred branch"><input aria-label="Signature">
+        """)
+        report = local.local_fill(session.Session(Config(record=str(record)), page), model)
+        assert report["local"]["calls"] == 0
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [*values, ""]
+
+
+def test_local_question_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    local = import_module("formmatic.local")
+    session = import_module("formmatic.session")
+    monkeypatch.setenv("FORMMATIC_HOME", str(tmp_path))
+    record = tmp_path / "record.json"
+    questions = {
+        "Where are you travelling to?": "travel.destination",
+        "Which carrier are you flying with?": "travel.airline",
+        "What food option would you like?": "event.meal",
+        "What breed is your pet?": "pet.breed",
+        "Which library branch do you prefer?": "library.branch",
+        "What sort of volunteering interests you?": "volunteer.interests",
+        "What is your preferred gym activity?": "gym.activity",
+        "Which format would you prefer?": "library.format",
+    }
+    blocked = [
+        "Where are you travelling from?",
+        "Which carrier handles your insurance?",
+        "What food allergies do you have?",
+        "What breed is their pet?",
+        "Which library branch did you previously use?",
+        "Which branch code do you prefer?",
+        "What is your monthly income?",
+        "What is your password?",
+        "What is your hobby?",
+        "What is your meal budget?",
+        "Which course do you prefer?",
+    ]
+    keys = [
+        *questions.values(),
+        "work.annual_income",
+        "profile.hobby",
+        "gym.course",
+        "event.course",
+        "vehicle.color",
+    ]
+    facts = [
+        {
+            "id": str(i),
+            "fact_key": k,
+            "value": f"Value{i}",
+            "status": "known",
+            "auto_fill": k != "profile.hobby",
+        }
+        for i, k in enumerate(keys)
+    ]
+    record.write_text(json.dumps({"facts": facts}))
+    with sync_playwright() as pw, pw.chromium.launch() as browser:
+        page = browser.new_page()
+        page.set_content(
+            "".join(f'<input aria-label="{label}">' for label in [*questions, *blocked])
+            + '<input aria-label="Vehicle color">'
+            + "<fieldset><legend>Guest</legend>"
+            + '<input aria-label="What is your destination?"></fieldset>'
+        )
+        with mock.patch.object(local, "_request") as request:
+            request.side_effect = [
+                {"model_info": {"test": True}},
+                {
+                    "done": True,
+                    "message": {"content": json.dumps([True] * len(questions))},
+                    "prompt_eval_count": 40,
+                    "eval_count": 9,
+                },
+            ]
+            reply = local.local_fill(session.Session(Config(record=str(record)), page), "demo:1b")
+            assert reply["local"]["calls"] == 1
+            assert json.loads(request.call_args.args[1]["messages"][1]["content"]) == [
+                [label, key] for label, key in questions.items()
+            ]
+        assert page.locator("input").evaluate_all("xs=>xs.map(x=>x.value)") == [
+            *[f"Value{i}" for i in range(len(questions))],
+            *([""] * len(blocked)),
+            facts[-1]["value"],
+            "",
+        ]

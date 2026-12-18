@@ -268,6 +268,17 @@ def _normalized_label(raw: str) -> str:
 def _path(field: Field) -> str | None:
     raw = field.label.strip().rstrip(":").strip().casefold()
     label = _normalized_label(raw)
+    if re.fullmatch(r"contact (phone|telephone|mobile)( number)?", label):
+        sections = {
+            "",
+            "contact information",
+            "contact details",
+            "applicant",
+            "personal information",
+        }
+        if field.hint or field.group or field.question or field.section.casefold() not in sections:
+            return None
+        label = "phone"
     tokens = field.autocomplete.lower().split()
     hint = AUTOFILL.get(tokens[-1]) if tokens else None
     path = "demographics.date_of_birth" if birth_part(field) else _label_path(label)

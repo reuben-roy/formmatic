@@ -45,8 +45,10 @@ BLOCK = re.compile(
     re.I,
 )
 INSTRUCTIONS = (
-    "For each pair decide if the field asks for exactly the named fact. "
-    "Reject mismatched units, time or people. Return one boolean per pair in order."
+    "Each row is [form question, record key]. The key is domain.attribute. "
+    "Does the attribute directly answer the question? Accept equivalent wording, "
+    "including requests for preferences. Reject different people, units, time periods "
+    "or meanings. Return one boolean per row in order."
 )
 
 
@@ -74,6 +76,7 @@ def _eligible(field: Field, record: Record) -> bool:
         and not other_person(field)
         and field.type in {"text", "number", "date", "select", "radio", "listbox", "combobox"}
         and field.autocomplete in {"", "off"}
+        and not (field.hint or field.group or field.question)
         and not field.component_group
         and not field.incomplete_group
         and not field.edited
@@ -86,14 +89,36 @@ def _eligible(field: Field, record: Record) -> bool:
     )
 
 
-def _related(key: str, field: Field) -> bool:
+def _label_terms(label: str) -> set[str]:
+    text = label.strip().casefold()
+    if not re.match(r"^(what|which|where)\b", text):
+        return _terms(text)
+    text = re.sub(r"^(what|which)( (kind|sort|type) of)?\s+", "", text)
+    text = re.sub(r"\b((?:do|would) you (?:prefer|like)|are you|is|you)\b", " ", text)
+    terms = _terms(re.sub(r"\bvolunteering\b", "volunteer", text))
+    if {"where", "to"} <= terms and terms & {"traveling", "travelling", "flying"}:
+        terms -= {"where", "to", "traveling", "travelling", "flying"}
+        terms.update({"travel", "destination"})
+    if "carrier" in terms and terms & {"air", "flying"}:
+        terms -= {"air", "carrier", "flying", "with"}
+        terms.update({"travel", "airline"})
+    if "food" in terms and terms & {"choice", "option", "preference"}:
+        terms -= {"food", "choice", "option", "preference"}
+        terms.add("meal")
+    return terms
+
+
+def _related(key: str, field: Field, label: set[str]) -> bool:
     domain, _, part = key.partition(".")
-    if domain not in DOMAINS or not re.fullmatch("[a-z_]{2,55}", part):
+    if (
+        domain not in DOMAINS
+        or field.section.casefold() not in {"", domain}
+        or not re.fullmatch("[a-z_]{2,55}", part)
+    ):
         return False
     words = part.replace("_", " ")
     if RESERVED.search(words) or BLOCK.search(words) or refuse_reason(words, ""):
         return False
-    label = _terms(field.label)
     source = _terms(words)
     if not label & source:
         return False
@@ -122,7 +147,8 @@ def _related(key: str, field: Field) -> bool:
 def _candidate(field: Field, record: Record, qid: str) -> Pair | None:
     if not _eligible(field, record):
         return None
-    keys = [k for k in record.by_key if _related(k, field)]
+    label = _label_terms(field.label)
+    keys = [k for k in record.by_key if _related(k, field, label)]
     if len(keys) != 1 or keys[0] in record.base:
         return None
     key = keys[0]
@@ -213,8 +239,6 @@ def _classify(model: str, batch: list[Pair], usage: Data) -> list[bool]:
 
 def _exact(field: Field, pair: Pair) -> bool:
     domain, _, part = pair.key.partition(".")
-    if field.hint or field.group or field.question or field.section.casefold() not in {"", domain}:
-        return False
     if domain in {"employment", "work", "housing", "education"}:
         return False
     label = field.label.casefold().strip(" :*?").removeprefix("your ").removeprefix("preferred ")
@@ -225,18 +249,25 @@ def _exact(field: Field, pair: Pair) -> bool:
     return label in choices
 
 
-def _batch(session: Session, seen: set[str], *, exact: bool) -> list[Pair]:
-    result: list[Pair] = []
-    for f in inspect_form(session.page).fields:
-        qid = session.state["pending"].get(f.key)
-        if qid and qid not in seen:
-            seen.add(qid)
-            pair = _candidate(f, session.record, qid)
-            if pair and (not exact or _exact(f, pair)):
-                result.append(pair)
-            if len(result) >= 12:
-                break
-    return result
+def _batch(session: Session, seen: set[str], *, rules_only: bool) -> tuple[list[Pair], bool]:
+    direct: list[Pair] = []
+    review: list[Pair] = []
+    for field in inspect_form(session.page).fields:
+        qid = session.state["pending"].get(field.key)
+        if not qid or qid in seen:
+            continue
+        pair = _candidate(field, session.record, qid)
+        if not pair:
+            continue
+        if _exact(field, pair):
+            direct.append(pair)
+        elif not rules_only and len(review) < 12:
+            review.append(pair)
+        if len(direct) == 12:
+            break
+    batch = direct or review
+    seen.update(pair.question for pair in batch)
+    return batch, bool(direct)
 
 
 def read_form(session: Session, model: str | None) -> Data:
@@ -248,11 +279,10 @@ def local_fill(session: Session, model: str) -> Data:
     report = session.read()
     seen: set[str] = set()
     usage: Data = {"model": model, "calls": 0, "input": 0, "output": 0, "seconds": 0.0}
-    exact = model == "rules-only"
     for _ in range(12):
         if report["status"] != "needs_answers":
             break
-        batch = _batch(session, seen, exact=exact)
+        batch, exact = _batch(session, seen, rules_only=model == "rules-only")
         if not batch:
             break
         start = time.perf_counter()
